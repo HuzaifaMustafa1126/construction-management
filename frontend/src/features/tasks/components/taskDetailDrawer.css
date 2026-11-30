@@ -1,0 +1,320 @@
+html:has(.task-detail-drawer) {
+  overflow: hidden;
+}
+
+.app-modal-backdrop:has(> .task-detail-drawer) {
+  place-items: stretch end;
+  padding: 0;
+}
+
+.app-modal.task-detail-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(36rem, 100vw);
+  max-height: 100vh;
+  max-height: 100dvh;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 0;
+}
+
+.task-detail-drawer > header {
+  flex: none;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--card-padding);
+}
+
+.task-detail-drawer > header h2 {
+  min-width: 0;
+  max-height: 25vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.task-detail-drawer > header button {
+  flex: none;
+}
+
+.task-detail-drawer__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 0 var(--card-padding) var(--space-3);
+}
+
+.task-detail-drawer__tabs {
+  padding-inline: var(--card-padding);
+}
+
+.task-detail-drawer__tabs .tabs {
+  flex-wrap: wrap;
+  margin-bottom: 0;
+}
+
+.task-checklist__items {
+  list-style: none;
+  margin: 0 0 var(--space-4);
+  padding: 0;
+}
+
+.task-checklist__items li {
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.task-checklist .check-control {
+  align-items: start;
+}
+
+.task-checklist .check-control input {
+  flex: none;
+}
+
+.task-checklist__form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.task-checklist__delete-error {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--color-danger);
+}
+
+[data-density="compact"] .task-checklist__items li {
+  padding-block: var(--space-2);
+}
+
+.task-comments__list {
+  display: grid;
+  gap: var(--space-3);
+  list-style: none;
+  margin: var(--space-3) 0;
+  padding: 0;
+}
+
+.task-comments__list li {
+  min-width: 0;
+  padding-block-end: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+[data-density="compact"] .task-comments__list,
+[data-density="compact"] .task-comments__meta {
+  gap: var(--space-2);
+}
+
+.task-comments__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.task-comments__meta time,
+.task-comments__meta span {
+  color: var(--color-text-muted);
+  font-size: var(--text-helper);
+}
+
+.task-comments__body,
+.task-comments__excerpt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-comments__form {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+
+.task-comments__excerpt,
+.task-comments__delete-error {
+  display: block;
+  margin-block-start: var(--space-2);
+}
+
+.task-comments__delete-error {
+  color: var(--color-danger);
+}
+
+.task-attachments__list {
+  list-style: none;
+  margin: var(--space-3) 0;
+  padding: 0;
+}
+
+.task-attachments__list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+[data-density="compact"] .task-attachments__list li {
+  padding-block: var(--space-2);
+}
+
+.task-attachments__list li > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.task-attachments__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-helper);
+}
+
+.task-attachments__actions {
+  margin-inline-start: auto;
+}
+
+.task-attachments__form {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+}
+
+.task-attachments__form .app-field,
+.task-attachments__form input[type="file"] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.task-attachments__delete-error {
+  display: block;
+  margin-block-start: var(--space-2);
+  color: var(--color-danger);
+}
+
+.task-attachment-preview header {
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.task-attachment-preview header h2 {
+  min-width: 0;
+}
+
+.task-attachment-preview header button {
+  flex: none;
+}
+
+.task-attachment-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 65dvh;
+  margin-inline: auto;
+  object-fit: contain;
+}
+
+.task-activity__timeline {
+  list-style: none;
+  padding-inline-start: var(--space-3);
+  margin: var(--space-3) 0;
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.task-activity__timeline > li {
+  position: relative;
+  padding-block-end: var(--space-4);
+}
+
+[data-density="compact"] .task-activity__timeline > li {
+  padding-block-end: var(--space-2);
+}
+
+.task-activity__timeline > li::before {
+  content: "";
+  position: absolute;
+  inset-block-start: var(--space-2);
+  inset-inline-start: calc(-1 * var(--space-3) - 4px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-accent-text);
+}
+
+.task-activity__timeline h4 {
+  margin: 0;
+}
+
+.task-activity__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-helper);
+}
+
+.task-activity dl.task-activity__changes {
+  display: block;
+  margin-block-start: var(--space-2);
+}
+
+.task-activity__changes > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+
+.task-detail-drawer__scroll {
+  flex: 1;
+  min-height: 0;
+  padding: var(--card-padding);
+  border-top: 1px solid var(--color-border);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.task-detail-drawer__scroll,
+.task-detail-drawer > header h2 {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.task-detail-drawer__scroll::-webkit-scrollbar,
+.task-detail-drawer > header h2::-webkit-scrollbar {
+  display: none;
+}
+
+.task-detail-drawer__scroll section + section {
+  margin-top: var(--space-5);
+}
+
+.task-detail-drawer__description {
+  white-space: pre-wrap;
+}
+
+.task-detail-drawer__scroll dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+}
+
+.task-detail-drawer__scroll dt {
+  color: var(--color-text-muted);
+}
+
+.task-detail-drawer__scroll dd {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .app-modal.task-detail-drawer {
+    width: 100vw;
+  }
+}

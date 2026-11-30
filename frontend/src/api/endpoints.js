@@ -111,11 +111,16 @@ export const departmentsApi = {
     api.get(`/v1/departments/${id}/users`, { params }).then((r) => r.data),
 };
 export const clientsApi = {
-  directory: (params, { signal } = {}) => api.get("/v1/clients/directory", { params, signal }).then((r) => r.data),
-  accountOptions: ({ signal } = {}) => api.get("/v1/clients/account-options", { signal }).then((r) => unwrap(r)),
-  createAccount: (id, payload) => api.post(`/v1/clients/${id}/account`, payload).then((r) => unwrap(r)),
-  accounts: (params, { signal } = {}) => api.get("/v1/clients/accounts", { params, signal }).then((r) => r.data),
-  list: (params, { signal } = {}) => api.get("/v1/clients", { params, signal }).then((r) => r.data),
+  directory: (params, { signal } = {}) =>
+    api.get("/v1/clients/directory", { params, signal }).then((r) => r.data),
+  accountOptions: ({ signal } = {}) =>
+    api.get("/v1/clients/account-options", { signal }).then((r) => unwrap(r)),
+  createAccount: (id, payload) =>
+    api.post(`/v1/clients/${id}/account`, payload).then((r) => unwrap(r)),
+  accounts: (params, { signal } = {}) =>
+    api.get("/v1/clients/accounts", { params, signal }).then((r) => r.data),
+  list: (params, { signal } = {}) =>
+    api.get("/v1/clients", { params, signal }).then((r) => r.data),
   lookup: (params, { signal } = {}) =>
     api.get("/v1/clients/lookup", { params, signal }).then((r) => unwrap(r)),
   get: (id) => api.get(`/v1/clients/${id}`).then((r) => unwrap(r)),
@@ -125,23 +130,85 @@ export const clientsApi = {
   remove: (id) => api.delete(`/v1/clients/${id}`).then((r) => unwrap(r)),
 };
 export const tasksApi = {
-  list: (params, signal) => api.get("/v1/tasks", { params, signal }).then((r) => r.data),
+  list: (params, signal) =>
+    api.get("/v1/tasks", { params, signal }).then((r) => r.data),
   projectList: (id, params, signal) =>
     api.get(`/v1/projects/${id}/tasks`, { params, signal }).then((r) => r.data),
   create: (id, payload) =>
     api.post(`/v1/projects/${id}/tasks`, payload).then((r) => unwrap(r)),
-  get: (id, signal) => api.get(`/v1/tasks/${id}`, { signal }).then((r) => unwrap(r)),
-  update: (id, payload) => api.patch(`/v1/tasks/${id}`, payload).then((r) => unwrap(r)),
-  status: (id, status) => api.patch(`/v1/tasks/${id}/status`, { status }).then((r) => unwrap(r)),
+  get: (id, signal) =>
+    api.get(`/v1/tasks/${id}`, { signal }).then((r) => unwrap(r)),
+  update: (id, payload) =>
+    api.patch(`/v1/tasks/${id}`, payload).then((r) => unwrap(r)),
+  status: (id, status) =>
+    api.patch(`/v1/tasks/${id}/status`, { status }).then((r) => unwrap(r)),
   remove: (id) => api.delete(`/v1/tasks/${id}`).then(() => undefined),
+  checklist: (id, signal) =>
+    api.get(`/v1/tasks/${id}/checklist`, { signal }).then((r) => unwrap(r)),
+  createChecklistItem: (id, payload) =>
+    api.post(`/v1/tasks/${id}/checklist`, payload).then((r) => unwrap(r)),
+  updateChecklistItem: (id, itemId, payload) =>
+    api
+      .patch(`/v1/tasks/${id}/checklist/${itemId}`, payload)
+      .then((r) => unwrap(r)),
+  deleteChecklistItem: (id, itemId) =>
+    api.delete(`/v1/tasks/${id}/checklist/${itemId}`).then(() => undefined),
+  reorderChecklist: (id, itemIds) =>
+    api
+      .patch(`/v1/tasks/${id}/checklist/reorder`, { item_ids: itemIds })
+      .then((r) => unwrap(r)),
+  comments: (id, params, signal) =>
+    api.get(`/v1/tasks/${id}/comments`, { params, signal }).then((r) => r.data),
+  createComment: (id, payload) =>
+    api.post(`/v1/tasks/${id}/comments`, payload).then((r) => unwrap(r)),
+  updateComment: (id, commentId, payload) =>
+    api
+      .patch(`/v1/tasks/${id}/comments/${commentId}`, payload)
+      .then((r) => unwrap(r)),
+  deleteComment: (id, commentId) =>
+    api.delete(`/v1/tasks/${id}/comments/${commentId}`).then(() => undefined),
+  attachments: (id, params, signal) =>
+    api
+      .get(`/v1/tasks/${id}/attachments`, { params, signal })
+      .then((r) => r.data),
+  uploadAttachment: (id, formData, config) =>
+    api
+      .post(`/v1/tasks/${id}/attachments`, formData, config)
+      .then((r) => unwrap(r)),
+  attachment: (id, attachmentId, signal) =>
+    api
+      .get(`/v1/tasks/${id}/attachments/${attachmentId}`, { signal })
+      .then((r) => unwrap(r)),
+  previewAttachment: (id, attachmentId, signal) =>
+    api
+      .get(`/v1/tasks/${id}/attachments/${attachmentId}/preview`, {
+        signal,
+        responseType: "blob",
+      })
+      .then((r) => r.data),
+  downloadAttachment: (id, attachmentId, signal) =>
+    api
+      .get(`/v1/tasks/${id}/attachments/${attachmentId}/download`, {
+        signal,
+        responseType: "blob",
+      })
+      .then((r) => r.data),
+  deleteAttachment: (id, attachmentId) =>
+    api
+      .delete(`/v1/tasks/${id}/attachments/${attachmentId}`)
+      .then(() => undefined),
+  activity: (id, params, signal) =>
+    api.get(`/v1/tasks/${id}/activity`, { params, signal }).then((r) => r.data),
 };
 
 export const projectsApi = {
-  list: (params, signal) => api.get("/v1/projects", { params, signal }).then((r) => r.data),
+  list: (params, signal) =>
+    api.get("/v1/projects", { params, signal }).then((r) => r.data),
   archived: (params) =>
     api.get("/v1/projects/archived", { params }).then((r) => r.data),
   managers: () => api.get("/v1/projects/managers").then((r) => unwrap(r)),
-  get: (id, signal) => api.get(`/v1/projects/${id}`, { signal }).then((r) => unwrap(r)),
+  get: (id, signal) =>
+    api.get(`/v1/projects/${id}`, { signal }).then((r) => unwrap(r)),
   create: (payload) => api.post("/v1/projects", payload).then((r) => unwrap(r)),
   update: (id, payload) =>
     api.patch(`/v1/projects/${id}`, payload).then((r) => unwrap(r)),
@@ -164,23 +231,33 @@ export const projectsApi = {
   createPhase: (id, payload) =>
     api.post(`/v1/projects/${id}/phases`, payload).then((r) => unwrap(r)),
   updatePhase: (id, phaseId, payload) =>
-    api.patch(`/v1/projects/${id}/phases/${phaseId}`, payload).then((r) => unwrap(r)),
+    api
+      .patch(`/v1/projects/${id}/phases/${phaseId}`, payload)
+      .then((r) => unwrap(r)),
   deletePhase: (id, phaseId) =>
     api.delete(`/v1/projects/${id}/phases/${phaseId}`).then(() => undefined),
   applyDefaultPhases: (id) =>
     api.post(`/v1/projects/${id}/phases/apply-defaults`).then((r) => unwrap(r)),
   reorderPhases: (id, phaseIds) =>
-    api.patch(`/v1/projects/${id}/phases/reorder`, { phase_ids: phaseIds }).then((r) => unwrap(r)),
+    api
+      .patch(`/v1/projects/${id}/phases/reorder`, { phase_ids: phaseIds })
+      .then((r) => unwrap(r)),
   milestones: (id, signal) =>
     api.get(`/v1/projects/${id}/milestones`, { signal }).then((r) => unwrap(r)),
   milestone: (id, milestoneId, signal) =>
-    api.get(`/v1/projects/${id}/milestones/${milestoneId}`, { signal }).then((r) => unwrap(r)),
+    api
+      .get(`/v1/projects/${id}/milestones/${milestoneId}`, { signal })
+      .then((r) => unwrap(r)),
   createMilestone: (id, payload) =>
     api.post(`/v1/projects/${id}/milestones`, payload).then((r) => unwrap(r)),
   updateMilestone: (id, milestoneId, payload) =>
-    api.patch(`/v1/projects/${id}/milestones/${milestoneId}`, payload).then((r) => unwrap(r)),
+    api
+      .patch(`/v1/projects/${id}/milestones/${milestoneId}`, payload)
+      .then((r) => unwrap(r)),
   deleteMilestone: (id, milestoneId) =>
-    api.delete(`/v1/projects/${id}/milestones/${milestoneId}`).then(() => undefined),
+    api
+      .delete(`/v1/projects/${id}/milestones/${milestoneId}`)
+      .then(() => undefined),
 };
 
 export function pageData(value) {

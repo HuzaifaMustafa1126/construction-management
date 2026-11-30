@@ -71,6 +71,18 @@ S4.13.5 Calendar passed controlled live acceptance. Authenticated Edge checks co
 
 The isolated MariaDB run verified 300 of 301 matching tasks at the cap, a failed page-two request that retained the first 100 tasks, and deduplication after a live offset shift. Calendar Create returned 201, date moves and clears and completion/reopening returned 200, and Delete returned an empty 204 and evicted detail. Active Calendar invalidation refreshed exactly the three loaded pages. The viewer received 403 for its own denied write and 404 for cross-tenant access, with writer task queries cleared at sign-out. List and Kanban retained page two when switching views. The disposable schema was removed after verifying fixture ownership.
 
+### Task Detail Drawer
+
+The global and project Tasks workspaces share one drawer across List, Kanban, and Calendar. It opens from the shared task action renderer and mounts the existing company/user/task-scoped detail query on demand. The drawer waits for a fresh matching response before rendering Overview. Project and relationship labels use permitted project-scoped lookups with ID fallbacks. Closing the drawer preserves the active view and its filters, pages, or calendar date. Shared modal focus handling returns to the opener, with the active Tasks view control as a fallback.
+
+Checklist loads only on its tab after task details resolve. The company/user/task-scoped checklist cache refreshes after writes and reorder conflicts. The panel uses shared checkbox, inline form, and confirmation controls. Checklist completion counts are independent of task progress.
+
+Comments load on their tab in server-ordered pages of 15. The drawer retains the selected page across tab switches. Page recovery requires a fresh successful response, and successful writes invalidate only the selected task's identity-scoped comment pages. Comment bodies render as plain text. Author labels reuse the current identity or cached authorized project-team data, with ID fallbacks.
+
+Attachments use the same on-demand pagination and scope. Upload progress comes from Axios. Preview and download request private bytes with authenticated Axios outside the query cache, and cancel and release their transient resources when the task or tab unmounts.
+
+Activity loads only on its tab and preserves the server's newest-first order. Task writes invalidate the affected identity-scoped activity pages, and task deletion removes them. Checklist, comment, and attachment writes have no effect on Activity.
+
 ## Legacy boundary
 
 Materials use lazy catalog and project-inventory routes. Their query keys include company/user identity plus project and inventory scope; Laravel ledger balances remain authoritative.

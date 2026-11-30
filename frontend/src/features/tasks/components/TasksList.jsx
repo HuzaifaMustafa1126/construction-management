@@ -15,6 +15,7 @@ import { useTasks } from "../hooks/useTasks";
 import TaskFilters from "./TaskFilters";
 import TaskFormModal from "./TaskFormModal";
 import TaskActionDialog from "./TaskActionDialog";
+import TaskDetailDrawer from "./TaskDetailDrawer";
 import TasksKanbanBoard from "./TasksKanbanBoard";
 import TasksCalendar from "./TasksCalendar";
 import { taskPriorities, taskStatuses } from "../taskLabels";
@@ -62,6 +63,8 @@ function TaskCollection({ projectId, projectName, canLookup }) {
   const canChangeStatus = can("tasks.complete");
   const [creating, setCreating] = useState(false);
   const [taskAction, setTaskAction] = useState(null);
+  const [detailTarget, setDetailTarget] = useState(null);
+  const viewControls = useRef(null);
   const calendarActionOrigin = useRef(null);
   const [view, setView] = useState("list");
   const [{ month: calendarMonth, selectedDate }, setCalendarDate] = useState(
@@ -121,45 +124,65 @@ function TaskCollection({ projectId, projectName, canLookup }) {
     setFilters((current) => ({ ...current, [field]: value, page: 1 }));
     if (field !== "status") setBoardPages({});
   }
-  const rowActions =
-    canEdit || canChangeStatus
-      ? (row) => (
-          <div className="table-actions">
-            {canEdit && (
-              <IconButton
-                type="button"
-                icon="edit"
-                label={`Edit ${row.title}`}
-                onClick={(event) => openTaskAction("edit", row, event)}
-              />
-            )}
-            {canChangeStatus && (
-              <IconButton
-                type="button"
-                icon="check"
-                label={`Change status for ${row.title}`}
-                onClick={(event) => openTaskAction("status", row, event)}
-              />
-            )}
-            {canEdit && (
-              <IconButton
-                type="button"
-                icon="delete"
-                className="icon-button tasks-list-delete"
-                label={`Delete ${row.title}`}
-                onClick={(event) => openTaskAction("delete", row, event)}
-              />
-            )}
-          </div>
-        )
-      : undefined;
+  function closeTaskDetail() {
+    setDetailTarget(null);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        viewControls.current?.querySelector('[aria-pressed="true"]')?.focus();
+      }
+    });
+  }
+  const rowActions = (row) => (
+    <div className="table-actions">
+      <IconButton
+        type="button"
+        icon="view"
+        label={`View details for ${row.title}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          event.currentTarget.focus();
+          setDetailTarget({ id: row.id, projectId: row.project_id });
+        }}
+      />
+      {canEdit && (
+        <IconButton
+          type="button"
+          icon="edit"
+          label={`Edit ${row.title}`}
+          onClick={(event) => openTaskAction("edit", row, event)}
+        />
+      )}
+      {canChangeStatus && (
+        <IconButton
+          type="button"
+          icon="check"
+          label={`Change status for ${row.title}`}
+          onClick={(event) => openTaskAction("status", row, event)}
+        />
+      )}
+      {canEdit && (
+        <IconButton
+          type="button"
+          icon="delete"
+          className="icon-button tasks-list-delete"
+          label={`Delete ${row.title}`}
+          onClick={(event) => openTaskAction("delete", row, event)}
+        />
+      )}
+    </div>
+  );
 
   return (
     <SectionCard
       title={projectId ? "Project tasks" : "All tasks"}
       action={
         <div className="button-group">
-          <div className="button-group" role="group" aria-label="Tasks view">
+          <div
+            ref={viewControls}
+            className="button-group"
+            role="group"
+            aria-label="Tasks view"
+          >
             <AppButton
               type="button"
               variant={isList ? "primary" : "secondary"}
@@ -193,6 +216,21 @@ function TaskCollection({ projectId, projectName, canLookup }) {
         </div>
       }
     >
+      {detailTarget && (
+        <TaskDetailDrawer
+          key={detailTarget.id}
+          taskId={detailTarget.id}
+          projectId={projectId ?? detailTarget.projectId}
+          projectName={
+            projectId
+              ? projectName
+              : String(detailTarget.projectId) === selected?.value
+                ? selected.label
+                : undefined
+          }
+          onClose={closeTaskDetail}
+        />
+      )}
       {canCreate && creating && (
         <TaskFormModal
           projectId={projectId}
@@ -224,6 +262,7 @@ function TaskCollection({ projectId, projectName, canLookup }) {
           canPickProject={canLookup && !projectId}
           selected={selected}
           onSelect={(project) => {
+            if (detailTarget) closeTaskDetail();
             setSelected(project);
             goToPage(1);
             setBoardPages({});

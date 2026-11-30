@@ -175,6 +175,22 @@ All project routes require an authenticated operational company context. Listing
 
 Statuses are `planning`, `active`, `on_hold`, `completed`, and `cancelled`. Allowed transitions are planning→active/cancelled, active→on_hold/completed/cancelled, and on_hold→active/cancelled. Completed and cancelled are terminal. Generic create/update forms prohibit `company_id`, currency, ownership/audit fields, status, progress, members, and team.
 
+## Task checklist
+
+Under `/api/v1/tasks/{taskId}/checklist`, GET returns an unpaginated `{ data: [...] }` ordered by position and ID. POST accepts `{ title }` and returns 201. PATCH on `/{itemId}` returns 200 and uses `{ title }` for rename or `{ is_done }` alone for completion. DELETE on `/{itemId}` returns an empty 204. PATCH on `/reorder` returns the updated collection and requires `{ item_ids }` containing every current item exactly once. The UI refreshes on reorder validation conflicts. Reads require task visibility. Structural writes require `projects.edit` and project update access. Completion also accepts `tasks.complete` with project update access. Checklist operations leave task progress and status independent.
+
+## Task comments
+
+Under `/api/v1/tasks/{taskId}/comments`, GET returns `{ data, links, meta }` ordered by creation time and ID. The drawer requests 15 items per page. POST on the collection and PATCH on `/{commentId}` accept just `{ comment }` up to 5,000 characters and return wrapped resources with 201 and 200 respectively. DELETE on `/{commentId}` returns an empty 204. The response supplies the author ID. Reads require task visibility. Participants can create and manage their own comments, and project editors can manage any comment on the task. Laravel checks project update access on writes.
+
+## Task attachments
+
+Under `/api/v1/tasks/{taskId}/attachments`, GET returns `{ data, links, meta }`, newest ID first, with 15 items per page in the drawer. Multipart POST accepts `file` up to 10 MB and optional `category` up to 50 characters and returns 201. GET on `/{attachmentId}` returns metadata. Its `/preview` and `/download` subpaths stream private bytes and require the current bearer token. Only JPEG, PNG, and WebP can be previewed. DELETE on `/{attachmentId}` returns 204, or a retryable 503 if storage cleanup fails. Reads require task visibility. Uploads require project editor access. Deletes also allow the uploader if they have participant access. Laravel checks project authorization and validates the file extension and detected MIME.
+
+## Task activity
+
+`GET /api/v1/tasks/{taskId}/activity` returns `{ data, links, meta }` ordered by creation time and ID, both descending. The Drawer requests 15 items per page. Entries provide the event, description, optional actor, timestamp, changed fields, and before/after values. The UI displays an allowlist of status, priority, dates, progress, and hours. Reads require `tasks.view` and project visibility.
+
 ## Project Schedule
 
 All Schedule paths are nested under `/projects/{projectId}` in `/api/v1`. Reads require `projects.view` and project visibility. Mutations require `projects.edit` and Laravel's project update policy. The authenticated Axios client unwraps Laravel's `data` envelope and forwards cancellation signals on reads.

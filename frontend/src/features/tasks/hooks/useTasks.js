@@ -9,6 +9,7 @@ import {
   updateTaskStatus,
 } from "../api/tasksApi";
 import { useProjectKeys } from "../../projects/hooks/useProjects";
+import { taskActivityKey } from "./useTaskActivity";
 
 export function useTasks(projectId, filters, enabled) {
   const { user, can } = useAuth();
@@ -79,7 +80,7 @@ function useTaskMutation(mutationFn, { remove = false } = {}) {
     mutationFn,
     networkMode: "always",
     retry: false,
-    onSuccess: (_, { projectId, taskId, payload }) => {
+    onSuccess: (task, { projectId, taskId, payload }) => {
       const id = String(projectId);
       const tasks = ["tasks", user.company.id, user.id, "list"];
       const dashboard = [
@@ -96,6 +97,12 @@ function useTaskMutation(mutationFn, { remove = false } = {}) {
         const queryKey = detailKey(user, taskId);
         if (remove) client.removeQueries({ queryKey, exact: true });
         else keys.push(queryKey);
+      }
+      const affectedTaskId = taskId ?? task?.id;
+      if (affectedTaskId) {
+        const activityKey = taskActivityKey(user, affectedTaskId);
+        if (remove) client.removeQueries({ queryKey: activityKey });
+        else keys.push(activityKey);
       }
       if (
         !taskId ||
