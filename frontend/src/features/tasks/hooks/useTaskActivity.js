@@ -4,15 +4,18 @@ import { listTaskActivity } from "../api/tasksApi";
 
 const perPage = 15;
 
-export function taskActivityKey(user, taskId) {
+export function taskDrawerKey(user, taskId) {
   return [
     "tasks",
     user?.company?.id,
     user?.id,
     "drawer",
     String(taskId),
-    "activity",
   ];
+}
+
+export function taskActivityKey(user, taskId) {
+  return [...taskDrawerKey(user, taskId), "activity"];
 }
 
 export function useTaskActivity(taskId, page) {

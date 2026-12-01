@@ -1,15 +1,24 @@
 /* eslint-disable react/prop-types */
-import { AppBadge } from "../../../components/ui/AppUI";
+import { useDraggable } from "@dnd-kit/core";
+import { AppBadge, AppIcon } from "../../../components/ui/AppUI";
 import { taskPriorities } from "../taskLabels";
 
 export default function KanbanTaskCard({
   task,
+  canDrag,
+  statusPending,
   projectId,
   selected,
   lookupId,
   assigneeNames,
   renderActions,
 }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
+    useDraggable({
+      id: `task:${task.id}`,
+      data: { id: task.id, projectId: task.project_id, status: task.status, title: task.title },
+      disabled: !canDrag || statusPending,
+    });
   const rowProjectId = String(task.project_id);
   const projectName =
     rowProjectId === selected?.value
@@ -28,8 +37,29 @@ export default function KanbanTaskCard({
   ];
 
   return (
-    <article className="tasks-kanban-card">
-      <h4>{task.title}</h4>
+    <article ref={setNodeRef} className="tasks-kanban-card" aria-busy={statusPending || undefined}>
+      {canDrag ? (
+        <div className="tasks-kanban-card-heading">
+          <h4>{task.title}</h4>
+          <button
+            ref={setActivatorNodeRef}
+            type="button"
+            className="icon-button tasks-kanban-drag-handle"
+            aria-label={`Drag ${task.title}`}
+            title={`Drag ${task.title}`}
+            data-kanban-task-id={task.id}
+            data-dragging={isDragging || undefined}
+            {...attributes}
+            {...listeners}
+            disabled={statusPending}
+          >
+            <AppIcon name="menu" />
+          </button>
+        </div>
+      ) : (
+        <h4>{task.title}</h4>
+      )}
+      {statusPending && <span className="tasks-kanban-saving">Saving status…</span>}
       {!projectId && <p>{projectName}</p>}
       <div className="tasks-kanban-card-actions">
         <AppBadge tone={tone}>{priority}</AppBadge>

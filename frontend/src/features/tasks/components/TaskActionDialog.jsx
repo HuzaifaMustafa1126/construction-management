@@ -13,6 +13,7 @@ import {
   useDeleteTask,
   useTaskDetail,
   useUpdateTaskStatus,
+  usePendingTaskStatuses,
 } from "../hooks/useTasks";
 import { taskStatuses } from "../taskLabels";
 import TaskFormModal from "./TaskFormModal";
@@ -82,6 +83,7 @@ function TaskStatusDialog({ task, onClose }) {
   const [error, setError] = useState(null);
   const saving = useRef(false);
   const mutation = useUpdateTaskStatus();
+  const pending = usePendingTaskStatuses().includes(String(task.id));
   const close = () => {
     if (!saving.current) onClose();
   };
@@ -96,11 +98,13 @@ function TaskStatusDialog({ task, onClose }) {
     saving.current = true;
     setError(null);
     try {
-      await mutation.mutateAsync({
+      const request = mutation.submitStatus({
         taskId: task.id,
         projectId: task.project_id,
         payload: { status },
       });
+      if (!request) return;
+      await request;
       toast.success("Task status updated.");
       onClose();
     } catch (failure) {
@@ -122,7 +126,7 @@ function TaskStatusDialog({ task, onClose }) {
         <AppSelect
           label="Status"
           value={status}
-          disabled={mutation.isPending}
+          disabled={pending || mutation.isPending}
           error={error?.fieldErrors?.status?.[0]}
           onChange={(event) => {
             setStatus(event.target.value);
@@ -147,7 +151,7 @@ function TaskStatusDialog({ task, onClose }) {
           <AppButton
             type="submit"
             busy={mutation.isPending}
-            disabled={status === task.status}
+            disabled={pending || status === task.status}
           >
             Save status
           </AppButton>

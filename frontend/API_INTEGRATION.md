@@ -191,6 +191,20 @@ Under `/api/v1/tasks/{taskId}/attachments`, GET returns `{ data, links, meta }`,
 
 `GET /api/v1/tasks/{taskId}/activity` returns `{ data, links, meta }` ordered by creation time and ID, both descending. The Drawer requests 15 items per page. Entries provide the event, description, optional actor, timestamp, changed fields, and before/after values. The UI displays an allowlist of status, priority, dates, progress, and hours. Reads require `tasks.view` and project visibility.
 
+### Drawer integration acceptance
+
+S4.14.7 verified these contracts in source. Drawer reads require `tasks.view` and a visible project. Laravel resolves child resources through the selected task. Status-authorized users can toggle a checklist item with just `is_done`. Comment ownership and attachment uploader exceptions require participant access. The frontend applies effective permission gates and Laravel evaluates project access on each write.
+
+Drawer reads use company, user, and task query keys, plus page and page size for paginated sections. Successful section writes refresh their own section. Task writes refresh Activity, and task deletion evicts detail and all Drawer sections for that task and identity. Private attachment bytes use authenticated requests outside the query cache.
+
+Acceptance is **PARTIAL**. Authenticated read-only browser checks, rendered viewport and theme checks, and controlled live HTTP verification remain pending.
+
+The authorized 2026-12-01 live run superseded that status and is **BLOCKED** on HTTP private-storage isolation. On the disposable database, checklist create returned 201, rename, completion, and reorder returned 200, invalid reorder returned 422, and delete returned an empty 204. Comment create, edit, and delete returned 201, 200, and empty 204. The viewer read all sections, the status-only actor toggled completion, and denied writes returned 403. Cross-tenant requests for a task, child records, streams, and activity returned 404. The comments, attachments, and activity APIs each returned a 15-item first page and a one-item second page.
+
+PNG preview and PDF download returned 200 with the expected MIME, bytes, and dispositions. Upload returned 201, invalid extension, MIME, and size returned 422, document preview returned 415, and synthetic PDF deletion returned an empty 204. The storage audit later found that the HTTP worker had used the normal private disk. These attachment responses establish API behavior but do not qualify as isolated acceptance evidence. No further writes were attempted after that finding.
+
+S4.14.7.5 reran the attachment lifecycle in the disposable HTTP disk. PNG, JPEG, WebP, and PDF uploads returned 201 with byte-for-byte storage verification. The three image previews and all four downloads returned 200. Invalid extension, MIME mismatch, and oversize returned 422. PDF preview returned 415, viewer upload and peer delete returned 403, and cross-tenant streams returned 404. Editor and synthetic participant-uploader deletion returned empty 204 responses. In Edge, cancel sent no DELETE. A controlled 503 retained the row, and retry returned an actual 204 and recovered from page two to page one after fresh metadata. The 503 was injected at the browser transport boundary. Attachment storage itself was left intact for this failure check.
+
 ## Project Schedule
 
 All Schedule paths are nested under `/projects/{projectId}` in `/api/v1`. Reads require `projects.view` and project visibility. Mutations require `projects.edit` and Laravel's project update policy. The authenticated Axios client unwraps Laravel's `data` envelope and forwards cancellation signals on reads.
@@ -216,6 +230,8 @@ Task details use cancellable `GET /api/v1/tasks/{taskId}` and return `{ data: ta
 The backend also accepts `phase_id`, `milestone_id`, and `assigned_to` on list reads. The current frontend exposes none of those filters. Task details do not advertise per-project write capabilities. The frontend applies effective permission gates and handles Laravel's final project-level authorization response.
 
 Kanban uses the same GET endpoints with one fixed status and one page of 15 tasks per column. Each column shows its filtered total from `meta.total` and navigates independently using Laravel page metadata. List and Kanban share task creation, detail, edit, delete, and status requests. Column membership, position, and completion progress come from refreshed server reads. The status endpoint has no optimistic version precondition.
+
+Kanban drag-and-drop submits the existing status PATCH for valid cross-column drops using the task's actual project ID for cache refresh. The frontend refreshes the scoped task queries after a 404 or uncertain network result. The status request contains only `status`.
 
 Columns refresh independently and can briefly reflect different server snapshots. The global board can mix tasks across authorized projects. Each board load uses at most four bounded column requests, and manual card reordering remains deferred.
 

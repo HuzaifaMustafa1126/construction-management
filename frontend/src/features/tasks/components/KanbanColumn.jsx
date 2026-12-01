@@ -1,5 +1,6 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useId, useRef } from "react";
+import { useDroppable } from "@dnd-kit/core";
 import { AppButton, EmptyState } from "../../../components/ui/AppUI";
 import { AppAlert } from "../../../components/ui/Controls";
 import { useTasks } from "../hooks/useTasks";
@@ -15,6 +16,10 @@ const errors = {
 export default function KanbanColumn({
   status,
   title,
+  dropId,
+  canDrag,
+  sourceStatus,
+  pendingTasks,
   projectId,
   selected,
   lookupId,
@@ -28,6 +33,11 @@ export default function KanbanColumn({
 }) {
   const headingId = useId();
   const headingRef = useRef(null);
+  const { isOver, setNodeRef } = useDroppable({
+    id: dropId,
+    data: { status },
+    disabled: !canDrag,
+  });
   const query = useTasks(projectId, { ...filters, status, page }, !debouncing);
   const meta = !debouncing && query.isSuccess ? query.data.meta : null;
   const lastPage = meta?.last_page;
@@ -48,7 +58,15 @@ export default function KanbanColumn({
   }
 
   return (
-    <section className="tasks-kanban-column" aria-labelledby={headingId}>
+    <section
+      ref={setNodeRef}
+      className="tasks-kanban-column"
+      aria-labelledby={headingId}
+      data-kanban-status={status}
+      data-drag-target={isOver && sourceStatus
+        ? (sourceStatus === status ? "source" : "destination")
+        : undefined}
+    >
       <header className="tasks-kanban-heading">
         <h3 id={headingId} ref={headingRef} tabIndex={-1}>
           {title}
@@ -87,6 +105,8 @@ export default function KanbanColumn({
             <li key={task.id}>
               <KanbanTaskCard
                 task={task}
+                canDrag={canDrag}
+                statusPending={pendingTasks.includes(String(task.id))}
                 projectId={projectId}
                 selected={selected}
                 lookupId={lookupId}

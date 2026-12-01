@@ -65,6 +65,7 @@ function TaskCollection({ projectId, projectName, canLookup }) {
   const [taskAction, setTaskAction] = useState(null);
   const [detailTarget, setDetailTarget] = useState(null);
   const viewControls = useRef(null);
+  const taskResults = useRef(null);
   const calendarActionOrigin = useRef(null);
   const [view, setView] = useState("list");
   const [{ month: calendarMonth, selectedDate }, setCalendarDate] = useState(
@@ -125,10 +126,14 @@ function TaskCollection({ projectId, projectName, canLookup }) {
     if (field !== "status") setBoardPages({});
   }
   function closeTaskDetail() {
+    const taskId = String(detailTarget?.id);
     setDetailTarget(null);
     requestAnimationFrame(() => {
       if (document.activeElement === document.body) {
-        viewControls.current?.querySelector('[aria-pressed="true"]')?.focus();
+        const opener = Array.from(
+          taskResults.current?.querySelectorAll("[data-task-detail-id]") ?? [],
+        ).find((button) => button.dataset.taskDetailId === taskId);
+        (opener ?? viewControls.current?.querySelector('[aria-pressed="true"]'))?.focus();
       }
     });
   }
@@ -138,6 +143,7 @@ function TaskCollection({ projectId, projectName, canLookup }) {
         type="button"
         icon="view"
         label={`View details for ${row.title}`}
+        data-task-detail-id={row.id}
         onClick={(event) => {
           event.stopPropagation();
           event.currentTarget.focus();
@@ -255,7 +261,7 @@ function TaskCollection({ projectId, projectName, canLookup }) {
             onClose={() => setTaskAction(null)}
           />
         )}
-      <div className="tasks-list">
+      <div className="tasks-list" ref={taskResults}>
         <TaskFilters
           filters={filters}
           onChange={changeFilter}
@@ -306,10 +312,11 @@ function TaskCollection({ projectId, projectName, canLookup }) {
         ) : (
           !dateError && (
             <TasksKanbanBoard
-              key={boardKey}
+              key={JSON.stringify([boardKey, canChangeStatus])}
               projectId={projectId}
               selected={selected}
               canLookup={canLookup}
+              canDrag={canChangeStatus}
               filters={boardFilters}
               debouncing={debouncing}
               renderActions={rowActions}
