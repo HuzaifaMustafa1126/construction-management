@@ -1,0 +1,11 @@
+# VS Code settings
+/.vscode/
+
+# Development tools
+/tools/
+
+# PHPUnit cache
+/.phpunit.result.cache
+
+# Temporary browser acceptance script
+/.tmp_s3_browser_acceptance.mjs
