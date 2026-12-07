@@ -34,7 +34,7 @@ export default function TaskCommentsPanel({ taskId, projectId, page, setPage }) 
   const projectKeys = useProjectKeys();
   const client = useQueryClient();
   const team = can("projects.view")
-    ? client.getQueryData(projectKeys.team(projectId))
+    ? client.getQueryData(projectKeys.team(projectId))?.data
     : undefined;
   const names = new Map(team?.map(({ id, name }) => [String(id), name]));
   const { query, mutation, saving } = useTaskComments(taskId, page);

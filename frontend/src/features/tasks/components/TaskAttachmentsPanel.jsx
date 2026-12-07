@@ -46,7 +46,7 @@ export default function TaskAttachmentsPanel({ taskId, projectId, page, setPage 
   const canParticipate = canUpload || can("tasks.create") || can("tasks.complete");
   const client = useQueryClient();
   const projectKeys = useProjectKeys();
-  const team = can("projects.view") ? client.getQueryData(projectKeys.team(projectId)) : undefined;
+  const team = can("projects.view") ? client.getQueryData(projectKeys.team(projectId))?.data : undefined;
   const names = new Map(team?.map(({ id, name }) => [String(id), name]));
   const { query, mutation, saving } = useTaskAttachments(taskId, page);
   const [preview, setPreview] = useState(null);
