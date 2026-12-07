@@ -16,16 +16,30 @@ class ProjectTeamController extends Controller
 {
     public function show(Request $request, TenantContext $tenant, int $id): JsonResponse
     {
-        if (! $request->user()->can('projects.view')) {
+        $user = $request->user();
+        if (! $user->can('projects.view')) {
             return $this->forbidden();
         }
         $project = $this->project($request, $tenant, $id);
         if (! $project) {
             return $this->notFound();
         }
-        $members = $project->members()->with('roles:id,name')->orderBy('users.name')->get();
+        $members = $project->members()
+            ->wherePivot('company_id', $tenant->companyId())
+            ->where('users.company_id', $tenant->companyId())
+            ->orderBy('users.name')->orderBy('users.id');
+        if ($user->hasRole('client')) {
+            if (! (clone $members)->whereKey($user->id)->exists()) {
+                return $this->notFound();
+            }
 
-        return response()->json(['data' => ProjectTeamMemberResource::collection($members)]);
+            return response()->json(['data' => ProjectTeamMemberResource::collection($members->get())]);
+        }
+
+        return response()->json([
+            'data' => ProjectTeamMemberResource::collection($members->with('roles:id,name')->get()),
+            'meta' => ['can_manage_team' => $this->canManageTeam($user, $project)],
+        ]);
     }
 
     public function update(UpdateProjectTeamRequest $request, TenantContext $tenant, int $id): JsonResponse
@@ -34,7 +48,7 @@ class ProjectTeamController extends Controller
         if (! $project) {
             return $this->notFound();
         }
-        if (! $request->user()->can('projects.assign') || ! $request->user()->can('manageTeam', $project)) {
+        if (! $this->canManageTeam($request->user(), $project)) {
             return $this->forbidden();
         }
         $requested = collect($request->validated('members'));
@@ -83,6 +97,11 @@ class ProjectTeamController extends Controller
         return response()->json(['data' => ProjectTeamMemberResource::collection(
             $project->members()->with('roles:id,name')->orderBy('users.name')->get(),
         ), 'message' => 'Project team updated successfully.']);
+    }
+
+    private function canManageTeam(User $user, Project $project): bool
+    {
+        return ! $user->hasRole('client') && $user->can('projects.assign') && $user->can('manageTeam', $project);
     }
 
     private function project(Request $request, TenantContext $tenant, int $id): ?Project

@@ -221,7 +221,8 @@ export const projectsApi = {
     api
       .patch(`/v1/projects/${id}/progress`, { progress_percentage })
       .then((r) => unwrap(r)),
-  team: (id) => api.get(`/v1/projects/${id}/team`).then((r) => unwrap(r)),
+  team: (id, signal) =>
+    api.get(`/v1/projects/${id}/team`, { signal }).then((r) => r.data),
   updateTeam: (id, members) =>
     api.put(`/v1/projects/${id}/team`, { members }).then((r) => unwrap(r)),
   overview: (id) =>

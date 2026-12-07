@@ -3,7 +3,7 @@ import { projectsApi } from "../api/projectsApi";
 import { useAuth } from "../../auth/context/AuthContext";
 
 export function useProjectKeys() {
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   return {
     root: ["projects", user?.company?.id, user?.id],
     list: (params) => ["projects", user?.company?.id, user?.id, "list", params],
@@ -22,7 +22,11 @@ export function useProjectKeys() {
       "detail",
       String(id),
     ],
-    team: (id) => ["projects", user?.company?.id, user?.id, "team", String(id)],
+    team: (id) => [
+      "projects", user?.company?.id, user?.id, "team", String(id),
+      [...(user?.roles ?? [])].map((role) => role.name ?? role).sort(),
+      [...(permissions ?? [])].sort(),
+    ],
   };
 }
 export function useProjects(params, options = {}) {
@@ -43,11 +47,14 @@ export function useProject(id) {
     enabled: !!id,
   });
 }
-export function useProjectTeam(id, enabled = true) {
+const selectTeamMembers = (response) => response.data;
+
+export function useProjectTeam(id, enabled = true, includeMetadata = false) {
   const keys = useProjectKeys();
   return useQuery({
     queryKey: keys.team(id),
-    queryFn: () => projectsApi.team(id),
+    queryFn: ({ signal }) => projectsApi.team(id, signal),
+    select: includeMetadata ? undefined : selectTeamMembers,
     enabled: !!id && enabled,
     retry: false,
   });

@@ -1,26 +1,27 @@
 /* eslint-disable react/prop-types */
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "react-toastify";
 import { usersApi, apiMessage } from "../../../api/endpoints";
 import { AppButton, AppSelect, EmptyState } from "../../../components/ui/AppUI";
 import { AppAlert } from "../../../components/ui/Controls";
-import { useProjectMutation, useProjectTeam } from "../hooks/useProjects";
+import { useProjectKeys, useProjectMutation, useProjectTeam } from "../hooks/useProjects";
 import { projectsApi } from "../api/projectsApi";
 
-export default function ProjectTeamManager({ projectId, canManage }) {
-  const team = useProjectTeam(projectId, true);
+const emptyMembers = [];
+
+export default function ProjectTeamManager({ projectId }) {
+  const team = useProjectTeam(projectId, true, true);
+  const keys = useProjectKeys();
+  const canManage = team.isSuccess && team.data.meta?.can_manage_team === true;
   const users = useQuery({
-    queryKey: ["project-eligible-users"],
+    queryKey: [...keys.team(projectId), "eligible-users"],
     queryFn: () => usersApi.list({ status: "Active", per_page: 100 }),
     enabled: canManage,
   });
-  const [members, setMembers] = useState([]);
+  const members = team.data?.data ?? emptyMembers;
   const [userId, setUserId] = useState("");
   const [type, setType] = useState("member");
-  useEffect(() => {
-    if (team.data) setMembers(team.data);
-  }, [team.data]);
   const userRows = useMemo(
     () => users.data?.users || users.data?.data || [],
     [users.data],
@@ -60,13 +61,12 @@ export default function ProjectTeamManager({ projectId, canManage }) {
     );
   const persist = async (next) => {
     try {
-      const result = await save.mutateAsync(
+      await save.mutateAsync(
         next.map((member) => ({
           user_id: Number(member.id),
           assignment_type: member.assignment_type,
         })),
       );
-      setMembers(result);
       toast.success("Project team updated.");
     } catch (error) {
       toast.error(apiMessage(error));
@@ -87,12 +87,13 @@ export default function ProjectTeamManager({ projectId, canManage }) {
           description="Authorized project members will appear here."
         />
       )}
-      {members.map((member) => (
-        <div className="project-team-row" key={member.id}>
+      {members.map((member, index) => (
+        <div className="project-team-row" key={member.id ?? `roster-${index}`}>
           <span>
             <strong>{member.name}</strong>
             <small>
-              {member.email} · {member.assignment_type}
+              {member.email && `${member.email} · `}
+              {member.responsibility ?? member.assignment_type}
             </small>
           </span>
           {canManage && (

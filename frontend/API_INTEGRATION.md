@@ -165,13 +165,15 @@ All project routes require an authenticated operational company context. Listing
 | `GET /projects` | Server filters `search,status,date_from,date_to`; sort `name,code,status,start_date,expected_end_date,created_at`; direction and pagination. Returns `{data,meta}`. | `projects.view` plus assignment/policy scope |
 | `POST /projects` | Supported project descriptive, address, date, and optional budget fields. Server owns company, currency, status=`planning`, progress=0, and audit fields. | `projects.create` |
 | `GET /projects/{id}` | `{data: ProjectResource}` or tenant-safe 404. | `projects.view` plus project policy |
-| `PUT|PATCH /projects/{id}` | Supported descriptive, address, date, and budget fields only. | `projects.update`; clients denied by policy |
+| `PUT\|PATCH /projects/{id}` | Supported descriptive, address, date, and budget fields only. | `projects.update`; clients denied by policy |
 | `DELETE /projects/{id}` | Soft archives the project. | `projects.delete`; company-admin policy required |
 | `PATCH /projects/{id}/status` | `{status}` using the backend transition graph. | `projects.update`; clients denied |
 | `PATCH /projects/{id}/progress` | `{progress_percentage: integer 0..100}`; does not implicitly complete a project. | `projects.update`; clients denied |
-| `GET /projects/{id}/team` | Team members with roles and assignment metadata. | `projects.assign`; company-admin manage-team policy |
-| `PUT /projects/{id}/team` | Full replacement `{members:[{user_id,assignment_type}]}`. Types: `member`, `supervisor`, `client`; only active same-company role-eligible users. | `projects.assign`; company-admin manage-team policy |
+| `GET /projects/{id}/team` | Internal viewers receive `data` rows with `id,name,email,phone,status,roles,assignment_type,assigned_at` and `meta.can_manage_team`. Assigned clients receive `data` rows with exactly `name,responsibility`, with no IDs, contact details, account fields, or metadata. Responsibility is a display label derived from the project assignment. | `projects.view` plus project-view policy. Clients must also be explicit same-company project members. Inaccessible and foreign projects return 404. |
+| `PUT /projects/{id}/team` | Full replacement `{members:[{user_id,assignment_type}]}`. Types: `member`, `supervisor`, `client`; only active same-company role-eligible users. | `projects.assign` plus the same-company administrator policy. Client identities and project managers who fail the administrator policy receive 403 on visible projects. Foreign projects return 404. |
 | `GET /projects/{id}/overview` | Safe overview with policy-conditional budget. | `projects.view` plus project policy |
+
+Client roster access remains read-only for an identity that also holds another role. The responsibility labels are `Team member`, `Supervisor`, and `Client`.
 
 Statuses are `planning`, `active`, `on_hold`, `completed`, and `cancelled`. Allowed transitions are planning→active/cancelled, active→on_hold/completed/cancelled, and on_hold→active/cancelled. Completed and cancelled are terminal. Generic create/update forms prohibit `company_id`, currency, ownership/audit fields, status, progress, members, and team.
 
@@ -232,6 +234,10 @@ The backend also accepts `phase_id`, `milestone_id`, and `assigned_to` on list r
 Kanban uses the same GET endpoints with one fixed status and one page of 15 tasks per column. Each column shows its filtered total from `meta.total` and navigates independently using Laravel page metadata. List and Kanban share task creation, detail, edit, delete, and status requests. Column membership, position, and completion progress come from refreshed server reads. The status endpoint has no optimistic version precondition.
 
 Kanban drag-and-drop submits the existing status PATCH for valid cross-column drops using the task's actual project ID for cache refresh. The frontend refreshes the scoped task queries after a 404 or uncertain network result. The status request contains only `status`.
+
+S4.15.5 live evidence used only `construction_kanban_dnd_acceptance`. The actual worker and CLI verified separate storage, staging, and cache. Incorrect database and storage settings returned 503 during preflight. The first mouse move sent one status-only PATCH and returned 200, holding its source card until release of the intercepted request. Keyboard and emulated touch moves returned 200. The two phase tasks took phase and project progress from 50% to 100% in MariaDB, API responses, and rendered views. Reopening cleared the completion timestamp and brought task progress to 0% and phase and project progress to 50%. Each persisted change generated one status activity entry. The primary task had six status changes and six matching events at closeout.
+
+Actual denied and cross-tenant writes returned 403 and 404. Controlled 422, 404, and network failures verified feedback and refresh behavior without false success. The Change Status dialog rejected overlapping submission while a drag request was pending. A successful global-board response held across logout did not populate the next identity's cache or show stale success.
 
 Columns refresh independently and can briefly reflect different server snapshots. The global board can mix tasks across authorized projects. Each board load uses at most four bounded column requests, and manual card reordering remains deferred.
 

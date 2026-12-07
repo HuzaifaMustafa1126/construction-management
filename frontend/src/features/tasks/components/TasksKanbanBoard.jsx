@@ -38,23 +38,31 @@ function keyboardCoordinates(event, { currentCoordinates, context }) {
   const target = next && droppableRects.get(columnId(next[0]));
   if (!target || !collisionRect) return;
   return {
-    x: currentCoordinates.x + target.left - collisionRect.left
-      + (target.width - collisionRect.width) / 2,
-    y: currentCoordinates.y + target.top - collisionRect.top
-      - Math.max(0, (collisionRect.height - target.height) / 2),
+    x:
+      currentCoordinates.x +
+      target.left -
+      collisionRect.left +
+      (target.width - collisionRect.width) / 2,
+    y:
+      currentCoordinates.y +
+      target.top -
+      collisionRect.top -
+      Math.max(0, (collisionRect.height - target.height) / 2),
   };
 }
 
 const statusLabel = (over) => taskStatuses[over?.data.current?.status]?.[0];
 const accessibility = {
   screenReaderInstructions: {
-    draggable: "Press Space or Enter to pick up a task. Use Left and Right to choose a column. Press Space or Enter to submit the move, or Escape to cancel.",
+    draggable:
+      "Press Space or Enter to pick up a task. Use Left and Right to choose a column. Press Space or Enter to submit the move. Escape or Tab cancels the move.",
   },
   announcements: {
     onDragStart: ({ active }) => `Picked up ${active.data.current?.title}.`,
     onDragOver: ({ active, over }) => {
       const label = statusLabel(over);
-      if (!label) return "Outside the status columns.";
+      if (!label)
+        return "Outside the status columns. Choose a status column to move the task.";
       return over.data.current.status === active.data.current?.status
         ? `${label}, current status.`
         : `Move to ${label}.`;
@@ -69,13 +77,19 @@ function moveError(error) {
     return "Could not confirm the status change. Check the refreshed board before retrying.";
   }
   if (error.status === 422) {
-    return Object.values(error.fieldErrors ?? {}).flat()[0] ?? error.message ?? "The status change was rejected.";
+    return (
+      Object.values(error.fieldErrors ?? {}).flat()[0] ??
+      error.message ??
+      "The status change was rejected."
+    );
   }
-  return {
-    401: "Your session has expired.",
-    403: "You do not have permission to move this task.",
-    404: "This task is no longer available.",
-  }[error.status] ?? "Could not change task status. Try again.";
+  return (
+    {
+      401: "Your session has expired.",
+      403: "You do not have permission to move this task.",
+      404: "This task is no longer available.",
+    }[error.status] ?? "Could not change task status. Try again."
+  );
 }
 
 export default function TasksKanbanBoard({
@@ -99,7 +113,9 @@ export default function TasksKanbanBoard({
   const board = useRef(null);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 225, tolerance: 6 } }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 225, tolerance: 6 },
+    }),
     useSensor(KeyboardSensor, {
       coordinateGetter: keyboardCoordinates,
       keyboardCodes: {
@@ -134,18 +150,24 @@ export default function TasksKanbanBoard({
   }
 
   function handleFor(taskId) {
-    return Array.from(board.current?.querySelectorAll("[data-kanban-task-id]") ?? [])
-      .find((element) => element.dataset.kanbanTaskId === String(taskId));
+    return Array.from(
+      board.current?.querySelectorAll("[data-kanban-task-id]") ?? [],
+    ).find((element) => element.dataset.kanbanTaskId === String(taskId));
   }
 
   function restoreFocus(task, status, origin) {
     requestAnimationFrame(() => {
       const region = board.current;
-      if (!region || ![origin, document.body].includes(document.activeElement)) return;
+      if (!region || ![origin, document.body].includes(document.activeElement))
+        return;
       const handle = handleFor(task.id);
-      const column = Array.from(region.querySelectorAll("[data-kanban-status]"))
-        .find((element) => element.dataset.kanbanStatus === status);
-      (column?.contains(handle) && !handle.disabled ? handle : column?.querySelector("h3"))?.focus();
+      const column = Array.from(
+        region.querySelectorAll("[data-kanban-status]"),
+      ).find((element) => element.dataset.kanbanStatus === status);
+      (column?.contains(handle) && !handle.disabled
+        ? handle
+        : column?.querySelector("h3")
+      )?.focus();
     });
   }
 
@@ -158,17 +180,23 @@ export default function TasksKanbanBoard({
     if (!task || !canDrag || debouncing) return;
     const origin = handleFor(task.id);
     if (
-      !task.id || !task.projectId ||
+      !task.id ||
+      !task.projectId ||
       active.data.current?.id !== task.id ||
       active.data.current?.projectId !== task.projectId ||
       active.data.current?.status !== task.status ||
-      origin?.closest("[data-kanban-status]")?.dataset.kanbanStatus !== task.status ||
+      origin?.closest("[data-kanban-status]")?.dataset.kanbanStatus !==
+        task.status ||
       (projectId && String(task.projectId) !== String(projectId))
     ) {
       setNotice("Move cancelled.");
       return;
     }
-    if (!Object.hasOwn(taskStatuses, status) || over.id !== columnId(status) || over.disabled) {
+    if (
+      !Object.hasOwn(taskStatuses, status) ||
+      over.id !== columnId(status) ||
+      over.disabled
+    ) {
       setNotice("Move cancelled.");
       return;
     }
@@ -193,12 +221,14 @@ export default function TasksKanbanBoard({
     try {
       await request;
       if (!board.current) return;
-      setNotice(`Task moved to ${label}.`);
+      setNotice(`${task.title} moved to ${label}.`);
       if (shouldRestoreFocus) restoreFocus(task, status, origin);
     } catch (failure) {
       if (!board.current) return;
-      setNotice("Unable to change task status.");
-      setError(moveError(failure));
+      setNotice("");
+      setError(
+        `Unable to move ${task.title} to ${label}. ${moveError(failure)}`,
+      );
       if (shouldRestoreFocus) restoreFocus(task, task.status, origin);
     }
   }
@@ -206,20 +236,46 @@ export default function TasksKanbanBoard({
   return (
     <>
       {error && <AppAlert tone="danger">{error}</AppAlert>}
-      <p className="sr-only" role="status">{notice}</p>
+      <p className="sr-only" role="status">
+        {notice}
+      </p>
       <div
         ref={board}
         className="tasks-kanban"
         role="region"
         aria-label="Tasks Kanban board"
         tabIndex={0}
+        onKeyDownCapture={(event) => {
+          if (
+            gesture.current &&
+            event.repeat &&
+            ["Space", "Enter"].includes(event.code)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
       >
         <DndContext
           key={dragContextKey}
           sensors={sensors}
           accessibility={accessibility}
-          collisionDetection={(args) =>
-            args.pointerCoordinates ? pointerWithin(args) : rectIntersection(args)}
+          collisionDetection={(args) => {
+            const pointer = args.pointerCoordinates;
+            if (!pointer) return rectIntersection(args);
+            const region = board.current;
+            if (!region) return [];
+            // Column rectangles can extend beyond the board's visible scrollport.
+            const { left, top } = region.getBoundingClientRect();
+            if (
+              pointer.x < left ||
+              pointer.x >= left + region.clientWidth ||
+              pointer.y < top ||
+              pointer.y >= top + region.clientHeight
+            )
+              return [];
+            return pointerWithin(args);
+          }}
           autoScroll={{ canScroll: (element) => element === board.current }}
           onDragStart={({ active }) => {
             gesture.current = active.data.current;
@@ -228,8 +284,13 @@ export default function TasksKanbanBoard({
           }}
           onDragEnd={finishDrag}
           onDragCancel={() => {
+            const task = gesture.current;
             gesture.current = null;
             setActiveTask(null);
+            const origin = task && handleFor(task.id);
+            if (origin && document.activeElement === document.body) {
+              origin.focus({ preventScroll: true });
+            }
           }}
         >
           {columns.map(([status, title]) => (
@@ -254,7 +315,10 @@ export default function TasksKanbanBoard({
             />
           ))}
           {createPortal(
-            <DragOverlay dropAnimation={null} className="tasks-kanban-drag-overlay">
+            <DragOverlay
+              dropAnimation={null}
+              className="tasks-kanban-drag-overlay"
+            >
               {activeTask && (
                 <div className="tasks-kanban-card" aria-hidden="true">
                   <strong>{activeTask.title}</strong>

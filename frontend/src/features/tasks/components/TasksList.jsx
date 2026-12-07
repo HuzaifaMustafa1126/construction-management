@@ -121,6 +121,21 @@ function TaskCollection({ projectId, projectName, canLookup }) {
     if (isCalendar) calendarActionOrigin.current = event.currentTarget;
     setTaskAction({ action, row });
   }
+  function closeTaskAction() {
+    const editTaskId = isList && taskAction?.action === "edit"
+      ? String(taskAction.row.id)
+      : null;
+    setTaskAction(null);
+    if (editTaskId === null) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        const opener = Array.from(
+          taskResults.current?.querySelectorAll("[data-task-edit-id]") ?? [],
+        ).find((button) => button.dataset.taskEditId === editTaskId);
+        (opener ?? viewControls.current?.querySelector('[aria-pressed="true"]'))?.focus();
+      }
+    });
+  }
   function changeFilter(field, value) {
     setFilters((current) => ({ ...current, [field]: value, page: 1 }));
     if (field !== "status") setBoardPages({});
@@ -155,6 +170,7 @@ function TaskCollection({ projectId, projectName, canLookup }) {
           type="button"
           icon="edit"
           label={`Edit ${row.title}`}
+          data-task-edit-id={row.id}
           onClick={(event) => openTaskAction("edit", row, event)}
         />
       )}
@@ -258,7 +274,7 @@ function TaskCollection({ projectId, projectName, canLookup }) {
                   ? selected.label
                   : undefined
             }
-            onClose={() => setTaskAction(null)}
+            onClose={closeTaskAction}
           />
         )}
       <div className="tasks-list" ref={taskResults}>

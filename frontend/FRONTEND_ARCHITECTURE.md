@@ -35,6 +35,8 @@ Daily report query keys include company/user identity and project scope. The das
 
 Site photo query keys likewise include company, user, and project identity. `/site-photos`, `/site-photos/upload`, and `/site-photos/:id` are lazy workspace routes. Private image bytes are requested through Laravel's authenticated file endpoint, converted to short-lived object URLs, and revoked on replacement/unmount. Project and report integrations query only their nested photo resources.
 
+Assigned clients see display names and project responsibilities in the existing Team tab. Internal viewers retain the full roster used by Tasks assignee lookups. The Team tab enables management controls and the eligible-user query only when the Team response grants `meta.can_manage_team`. Roster queries include company, user, project, roles, and effective permissions.
+
 ## Project Schedule
 
 Schedule mounts only when selected on the existing Project Detail route. Overview remains the initial tab. Project Detail links its tabs and panels and supports Left/Right, Home and End without changing the shared tab styling. Schedule keeps project phase progress read-only and supports phase CRUD, defaults and reorder, plus milestone CRUD and status changes.
@@ -60,6 +62,12 @@ The shared Tasks workspace defaults to List and offers a Kanban view. Both views
 S4.15.2 adds board-local dnd-kit sensors, task handles gated by `tasks.complete`, and status-column targets. Dragging keeps the original card in place and uses a presentation-only overlay. A release or cancellation clears the gesture without sending requests or changing cached task order, counts, or page selections. The existing Change Status dialog remains available.
 
 S4.15.3 connects valid cross-column drops to the existing task status mutation. The drag handle and Change Status dialog share an identity- and task-scoped pending guard. Cards and counts come from refreshed Laravel pages, and independent column page state stays with the Tasks workspace.
+
+S4.15.5 controlled acceptance used an isolated Edge profile and the guarded `kanban_dnd_acceptance` environment. Rendered checks covered 1440, 1024, 768, 390, and 360 px across all 12 mode, accent, and density combinations at each width. Mouse, keyboard, emulated touch, edge scrolling, reduced motion, and focus passed. The accessibility tree exposed the named handle and destination announcement. Escape, Tab, held-key repeat, same-column drops, outside drops, and touch cancellation caused no unintended writes. The overlay did not intercept input. The desktop pointer and emulated touch checks used Edge input events.
+
+The isolated run verified 15-item paging, source-page recovery on fresh metadata, retained destination and unrelated page selections, active filter retention, and destination heading fallback for a moved card outside the visible page. The Drawer showed the new status and Activity without reload and restored focus. The run also exercised the global and project task views, Schedule, Overview, Team, and existing task actions.
+
+S4.15.5 controlled acceptance passed. The disposable schema was dropped after tenant and fixture ownership checks. Private storage and upload staging were empty. The isolated browser and servers were stopped and the verified temporary launcher directory was removed. Staging verification and the Appendix A tracker remain open for S4 release closeout.
 
 S4.12.5 passed controlled live acceptance. Authenticated local Edge checks covered both boards at 1440, 1024, 768, 390 and 360 px in light and dark modes, blue, green and orange accents, and comfortable and compact densities. All four task dialogs fit and restored focus on dismissal at each width. Create and Edit retained hidden scrollbars and reachable controls. Live global and project list reads passed for each status, with totals matching the global board. Keyboard board scrolling and status selection were verified.
 

@@ -4,6 +4,7 @@
   align-items: start;
   gap: var(--space-3);
   max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
   padding-bottom: var(--space-2);
 }
@@ -104,6 +105,7 @@
 .tasks-kanban-drag-handle[data-dragging] {
   cursor: grabbing;
   color: var(--color-accent-text);
+  user-select: none;
 }
 
 .tasks-kanban-saving {

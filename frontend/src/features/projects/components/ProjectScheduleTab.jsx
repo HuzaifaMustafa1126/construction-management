@@ -42,7 +42,12 @@ function ScheduleCollection({ query, label, children }) {
 
     return (
       <AppAlert tone="danger">
-        {accessMessage ?? apiMessage(query.error, `Could not load ${label}.`)}
+        {accessMessage ?? apiMessage(query.error, `Could not load ${label}.`)}{" "}
+        {!accessMessage && (
+          <AppButton type="button" variant="secondary" disabled={query.isFetching} onClick={() => query.refetch()}>
+            Retry
+          </AppButton>
+        )}
       </AppAlert>
     );
   }

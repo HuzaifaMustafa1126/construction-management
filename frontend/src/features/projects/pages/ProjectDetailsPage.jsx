@@ -90,7 +90,7 @@ export default function ProjectDetailsPage() {
           {activeTab === item && (
             item === "Team" ? (
               <SectionCard title="Project team">
-                <ProjectTeamManager projectId={id} canManage={can("projects.assign")} />
+                <ProjectTeamManager key={id} projectId={id} />
               </SectionCard>
             ) : item === "Schedule" ? (
               <ProjectScheduleTab projectId={id} />
