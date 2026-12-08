@@ -10,7 +10,7 @@ import {
 import { AppAlert, IconButton } from "../../../components/ui/Controls";
 import { useAuth } from "../../auth/context/AuthContext";
 import { useProjectPhases } from "../../projects/hooks/useProjectSchedule";
-import { useProjectTeam } from "../../projects/hooks/useProjects";
+import TaskPerson from "./TaskPerson";
 import { useTasks } from "../hooks/useTasks";
 import TaskFilters from "./TaskFilters";
 import TaskFormModal from "./TaskFormModal";
@@ -18,7 +18,7 @@ import TaskActionDialog from "./TaskActionDialog";
 import TaskDetailDrawer from "./TaskDetailDrawer";
 import TasksKanbanBoard from "./TasksKanbanBoard";
 import TasksCalendar from "./TasksCalendar";
-import { taskPriorities, taskStatuses } from "../taskLabels";
+import { taskPriorities, taskStatuses, taskProjectName } from "../taskLabels";
 import { localToday } from "../utils/calendarDates";
 import "./tasksList.css";
 
@@ -243,13 +243,6 @@ function TaskCollection({ projectId, projectName, canLookup }) {
           key={detailTarget.id}
           taskId={detailTarget.id}
           projectId={projectId ?? detailTarget.projectId}
-          projectName={
-            projectId
-              ? projectName
-              : String(detailTarget.projectId) === selected?.value
-                ? selected.label
-                : undefined
-          }
           onClose={closeTaskDetail}
         />
       )}
@@ -267,13 +260,6 @@ function TaskCollection({ projectId, projectName, canLookup }) {
           <TaskActionDialog
             key={`${taskAction.action}:${taskAction.row.id}`}
             {...taskAction}
-            projectName={
-              projectId
-                ? projectName
-                : String(taskAction.row.project_id) === selected?.value
-                  ? selected.label
-                  : undefined
-            }
             onClose={closeTaskAction}
           />
         )}
@@ -296,7 +282,6 @@ function TaskCollection({ projectId, projectName, canLookup }) {
         {isList ? (
           <TaskTableResults
             projectId={projectId}
-            projectName={projectName}
             canLookup={canLookup}
             filters={filters}
             selected={selected}
@@ -312,8 +297,6 @@ function TaskCollection({ projectId, projectName, canLookup }) {
             selectedDate={selectedDate}
             onDateChange={setCalendarDate}
             projectId={projectId}
-            canLookup={canLookup}
-            selectedProject={selected}
             renderActions={rowActions}
             actionOriginRef={calendarActionOrigin}
             actionOpen={Boolean(taskAction)}
@@ -331,7 +314,6 @@ function TaskCollection({ projectId, projectName, canLookup }) {
               key={JSON.stringify([boardKey, canChangeStatus])}
               projectId={projectId}
               selected={selected}
-              canLookup={canLookup}
               canDrag={canChangeStatus}
               filters={boardFilters}
               debouncing={debouncing}
@@ -354,7 +336,6 @@ function TaskCollection({ projectId, projectName, canLookup }) {
 
 function TaskTableResults({
   projectId,
-  projectName,
   canLookup,
   filters,
   selected,
@@ -378,15 +359,12 @@ function TaskTableResults({
       ? projectId || selected?.value
       : undefined;
   const phases = useProjectPhases(lookupId);
-  const team = useProjectTeam(lookupId);
+
   const phaseNames = new Map(
     (phases.isSuccess ? phases.data : []).map(({ id, name }) => [
       String(id),
       name,
     ]),
-  );
-  const assigneeNames = new Map(
-    (team.isSuccess ? team.data : []).map(({ id, name }) => [String(id), name]),
   );
   const rows = query.data?.data ?? [];
   const meta = query.data?.meta;
@@ -409,13 +387,7 @@ function TaskTableResults({
     {
       id: "project",
       header: "Project",
-      cell: ({ row }) => {
-        const id = String(row.original.project_id);
-        if (projectId && id === String(projectId) && projectName)
-          return projectName;
-        if (id === selected?.value) return selected.label;
-        return `Project #${id}`;
-      },
+      cell: ({ row }) => <span className="tasks-list-project-name">{taskProjectName(row.original)}</span>,
     },
     {
       id: "phase",
@@ -431,14 +403,9 @@ function TaskTableResults({
     {
       id: "assignee",
       header: "Assigned To",
-      cell: ({ row }) => {
-        const { assigned_to: id, project_id: rowProject } = row.original;
-        if (id == null) return "Unassigned";
-        const name =
-          String(rowProject) === String(lookupId) &&
-          assigneeNames.get(String(id));
-        return name || `User #${id}`;
-      },
+      cell: ({ row }) => (
+        <TaskPerson person={row.original.assignee} unassigned={row.original.assigned_to == null} />
+      ),
     },
     {
       accessorKey: "priority",

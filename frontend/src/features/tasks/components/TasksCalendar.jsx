@@ -39,8 +39,6 @@ export default function TasksCalendar({
   selectedDate,
   onDateChange,
   projectId,
-  selectedProject,
-  canLookup,
   filters,
   debouncing,
   renderActions,
@@ -261,8 +259,6 @@ export default function TasksCalendar({
               tasks={byDate.get(selectedDate) ?? []}
               complete={complete}
               projectId={projectId}
-              selectedProject={selectedProject}
-              canLookup={canLookup}
               renderActions={renderActions}
               headingRef={dayHeadingRef}
             />

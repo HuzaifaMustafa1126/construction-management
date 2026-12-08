@@ -12,7 +12,6 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { useProjectTeam } from "../../projects/hooks/useProjects";
 import { AppAlert } from "../../../components/ui/Controls";
 import { usePendingTaskStatuses, useUpdateTaskStatus } from "../hooks/useTasks";
 import { taskStatuses } from "../taskLabels";
@@ -95,7 +94,6 @@ function moveError(error) {
 export default function TasksKanbanBoard({
   projectId,
   selected,
-  canLookup,
   canDrag,
   filters,
   debouncing,
@@ -125,11 +123,6 @@ export default function TasksKanbanBoard({
       },
       scrollBehavior: "auto",
     }),
-  );
-  const lookupId = canLookup ? projectId || selected?.value : undefined;
-  const team = useProjectTeam(lookupId);
-  const assigneeNames = new Map(
-    (team.isSuccess ? team.data : []).map(({ id, name }) => [String(id), name]),
   );
   const filtered = Boolean(
     filters.search ||
@@ -303,9 +296,6 @@ export default function TasksKanbanBoard({
               sourceStatus={activeTask?.status}
               pendingTasks={pendingTasks}
               projectId={projectId}
-              selected={selected}
-              lookupId={lookupId}
-              assigneeNames={assigneeNames}
               filters={filters}
               filtered={filtered}
               debouncing={debouncing}

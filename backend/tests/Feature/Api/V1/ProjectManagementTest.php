@@ -454,8 +454,13 @@ class ProjectManagementTest extends TestCase
         $this->useS4Actor($this->adminA);
         $first = $this->supervisorA->id;
         $tasks = "/api/v1/projects/{$project->id}/tasks";
+        $projectSummary = ['id' => $project->id, 'name' => $project->name];
         $created = $this->postJson($tasks, ['title' => 'Assigned at creation', 'assigned_to' => $first])
-            ->assertCreated()->assertJsonPath('data.assigned_to', $first)->json('data.id');
+            ->assertCreated()->assertJsonPath('data.assigned_to', $first)
+            ->assertJsonPath('data.project', $projectSummary)
+            ->assertJsonPath('data.assignee', ['name' => $this->supervisorA->name, 'responsibility' => 'Supervisor'])
+            ->assertJsonPath('data.creator', ['name' => $this->adminA->name, 'company_role' => 'Company Admin'])
+            ->json('data.id');
         $this->assertDatabaseHas('tasks', ['id' => $created, 'assigned_to' => $first]);
         $this->getJson("/api/v1/tasks/$created/activity")->assertOk()->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.event', 'task.created')->assertJsonPath('data.0.new_values.assigned_to', $first);
@@ -491,6 +496,52 @@ class ProjectManagementTest extends TestCase
         }
         $activity->assertJsonPath('data.2.event', 'task.updated');
         $this->assertDatabaseHas('tasks', ['id' => $task, 'assigned_to' => null]);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.assignee', null);
+        $this->getJson('/api/v1/tasks')->assertOk()
+            ->assertJsonFragment(['assignee' => ['name' => $this->supervisorA->name, 'responsibility' => 'Supervisor']]);
+        $otherProject = $this->project($this->companyA, $this->adminA, ['name' => 'Second project']);
+        $this->postJson("/api/v1/projects/{$otherProject->id}/tasks", ['title' => 'Other project task'])->assertCreated();
+        $this->getJson('/api/v1/tasks')->assertOk()->assertJsonCount(3, 'data')
+            ->assertJsonFragment(['project' => $projectSummary])
+            ->assertJsonFragment(['project' => ['id' => $otherProject->id, 'name' => $otherProject->name]]);
+        $this->getJson($tasks)->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.project', $projectSummary)
+            ->assertJsonPath('data.1.project', $projectSummary);
+
+        $this->grantRole($second, 'project_manager');
+        $this->useS4Actor($second);
+        $this->getJson("/api/v1/tasks/$created")->assertOk()
+            ->assertJsonPath('data.creator', ['name' => $this->adminA->name, 'company_role' => 'Company Admin']);
+
+        setPermissionsTeamId($this->companyA->id);
+        try {
+            $this->clientA->givePermissionTo('tasks.view');
+        } finally {
+            setPermissionsTeamId(null);
+        }
+        $this->useS4Actor($this->clientA);
+        $this->getJson("/api/v1/tasks/$created")->assertOk()
+            ->assertJsonPath('data.project', $projectSummary)
+            ->assertJsonPath('data.assignee', ['name' => $this->supervisorA->name])
+            ->assertJsonPath('data.creator', null);
+        $this->getJson('/api/v1/tasks')->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.project', $projectSummary)
+            ->assertJsonPath('data.1.project', $projectSummary);
+        $this->useS4Actor($this->adminB);
+        $this->getJson("/api/v1/tasks/$created")->assertNotFound();
+
+        $project->members()->detach($first);
+        $this->supervisorA->update(['status' => 'Inactive']);
+        $this->useS4Actor($this->adminA);
+        $this->getJson("/api/v1/tasks/$created")->assertOk()
+            ->assertJsonPath('data.assignee', ['name' => $this->supervisorA->name]);
+        $this->supervisorA->delete();
+        $this->getJson("/api/v1/tasks/$created")->assertOk()
+            ->assertJsonPath('data.assigned_to', $first)
+            ->assertJsonPath('data.assignee', null);
+        $this->adminA->delete();
+        $this->useS4Actor($second);
+        $this->getJson("/api/v1/tasks/$created")->assertOk()->assertJsonPath('data.creator', null);
     }
 
     public function test_s4_checklist_crud_order_validation_and_access(): void

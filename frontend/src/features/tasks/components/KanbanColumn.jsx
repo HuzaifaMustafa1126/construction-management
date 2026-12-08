@@ -21,9 +21,6 @@ export default function KanbanColumn({
   sourceStatus,
   pendingTasks,
   projectId,
-  selected,
-  lookupId,
-  assigneeNames,
   filters,
   filtered,
   debouncing,
@@ -108,9 +105,6 @@ export default function KanbanColumn({
                 canDrag={canDrag}
                 statusPending={pendingTasks.includes(String(task.id))}
                 projectId={projectId}
-                selected={selected}
-                lookupId={lookupId}
-                assigneeNames={assigneeNames}
                 renderActions={renderActions}
               />
             </li>

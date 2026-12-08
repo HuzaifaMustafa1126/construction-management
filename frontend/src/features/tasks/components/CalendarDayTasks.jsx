@@ -1,8 +1,8 @@
 /* eslint-disable react/prop-types */
 import { useId } from "react";
 import { AppBadge, EmptyState } from "../../../components/ui/AppUI";
-import { useProjectTeam } from "../../projects/hooks/useProjects";
-import { taskPriorities, taskStatuses } from "../taskLabels";
+import TaskPerson from "./TaskPerson";
+import { taskPriorities, taskProjectName, taskStatuses } from "../taskLabels";
 import { calendarDateLabel } from "../utils/calendarDates";
 
 export default function CalendarDayTasks({
@@ -10,26 +10,10 @@ export default function CalendarDayTasks({
   tasks,
   complete,
   projectId,
-  selectedProject,
-  canLookup,
   renderActions,
   headingRef,
 }) {
   const headingId = useId();
-  const lookupProject = projectId || selectedProject?.value;
-  const needsNames =
-    canLookup &&
-    lookupProject &&
-    tasks.some(
-      (task) =>
-        task.assigned_to != null &&
-        String(task.project_id) === String(lookupProject),
-    );
-  const team = useProjectTeam(needsNames ? lookupProject : undefined);
-  const assignees = new Map(
-    (team.isSuccess ? team.data : []).map(({ id, name }) => [String(id), name]),
-  );
-
   return (
     <section
       className="section-card tasks-calendar-day"
@@ -67,17 +51,6 @@ export default function CalendarDayTasks({
               "neutral",
             ];
             const rowProject = String(task.project_id);
-            const projectName =
-              rowProject === selectedProject?.value
-                ? selectedProject.label
-                : `Project #${rowProject}`;
-            const name =
-              rowProject === String(lookupProject) &&
-              assignees.get(String(task.assigned_to));
-            const assignee =
-              task.assigned_to == null
-                ? "Unassigned"
-                : name || `User #${task.assigned_to}`;
             return (
               <li key={task.id}>
                 <h4>{task.title}</h4>
@@ -89,7 +62,7 @@ export default function CalendarDayTasks({
                   {!projectId && (
                     <div>
                       <dt>Project</dt>
-                      <dd>{projectName}</dd>
+                      <dd>{taskProjectName(task)}</dd>
                     </div>
                   )}
                   <div>
@@ -100,7 +73,7 @@ export default function CalendarDayTasks({
                   </div>
                   <div>
                     <dt>Assigned to</dt>
-                    <dd>{assignee}</dd>
+                    <dd><TaskPerson person={task.assignee} unassigned={task.assigned_to == null} /></dd>
                   </div>
                   <div>
                     <dt>Progress</dt>

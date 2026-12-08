@@ -15,6 +15,7 @@ use App\Models\Task;
 use App\Services\TaskActivityService;
 use App\Services\TaskService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -53,6 +54,8 @@ class TaskController extends Controller
             ->paginate($filters['per_page'] ?? 15)
             ->withQueryString();
 
+        $this->loadDisplayRelationships($page->getCollection(), $request);
+
         return TaskResource::collection($page);
     }
 
@@ -65,22 +68,22 @@ class TaskController extends Controller
     {
         $task = $this->tasks->create($request->project, $request->user(), $request->validated());
 
-        return (new TaskResource($task))->response()->setStatusCode(201);
+        return $this->resource($task, $request)->response()->setStatusCode(201);
     }
 
     public function show(TaskRequest $request): TaskResource
     {
-        return new TaskResource($request->task);
+        return $this->resource($request->task, $request);
     }
 
     public function update(UpdateTaskRequest $request): TaskResource
     {
-        return new TaskResource($this->tasks->update($request->project, $request->task, $request->validated(), $request->user()));
+        return $this->resource($this->tasks->update($request->project, $request->task, $request->validated(), $request->user()), $request);
     }
 
     public function status(UpdateTaskStatusRequest $request): TaskResource
     {
-        return new TaskResource($this->tasks->update($request->project, $request->task, $request->validated(), $request->user()));
+        return $this->resource($this->tasks->update($request->project, $request->task, $request->validated(), $request->user()), $request);
     }
 
     public function destroy(TaskRequest $request): Response
@@ -88,5 +91,47 @@ class TaskController extends Controller
         $this->tasks->delete($request->project, $request->task, $request->user());
 
         return response()->noContent();
+    }
+
+    private function resource(Task $task, TaskRequest $request): TaskResource
+    {
+        $this->loadDisplayRelationships(new Collection([$task]), $request);
+
+        return new TaskResource($task);
+    }
+
+    private function loadDisplayRelationships(Collection $tasks, TaskRequest $request): void
+    {
+        $user = $request->user();
+        $companyId = $user->company_id;
+        if ($user->can('projects.view')) {
+            $tasks->load(['project' => fn ($projects) => $projects
+                ->select('projects.id', 'projects.name')
+                ->where('projects.company_id', $companyId)
+                ->accessibleTo($user)]);
+        } else {
+            // Task requests may already have loaded the project for policy checks.
+            $tasks->each(fn (Task $task) => $task->unsetRelation('project'));
+        }
+        $projectIds = $tasks->pluck('project_id')->unique()->all();
+        $loadMemberships = $user->can('projects.view') || $user->hasRole('client');
+        $loadCompanyRoles = $user->can('projects.view') && ! $user->hasRole('client');
+
+        $loadPerson = function ($person) use ($companyId, $projectIds, $loadMemberships, $loadCompanyRoles): void {
+            $person->select('users.id', 'users.name', 'users.company_id')->where('users.company_id', $companyId);
+            if ($loadMemberships) {
+                $person->with(['projects' => fn ($projects) => $projects->select('projects.id')
+                    ->where('projects.company_id', $companyId)
+                    ->wherePivot('company_id', $companyId)
+                    ->whereIn('projects.id', $projectIds)]);
+            }
+            if ($loadCompanyRoles) {
+                $person->with(['roles' => fn ($roles) => $roles->select('roles.id', 'roles.name')
+                    ->where('roles.company_id', $companyId)
+                    ->whereIn('roles.name', ['company_admin', 'project_manager'])]);
+            }
+        };
+
+        $tasks->load(['assignee' => $loadPerson, 'creator' => $loadPerson]);
     }
 }

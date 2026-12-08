@@ -41,3 +41,7 @@
   width: 4rem;
   accent-color: var(--color-primary);
 }
+
+.tasks-list-project-name {
+  overflow-wrap: anywhere;
+}

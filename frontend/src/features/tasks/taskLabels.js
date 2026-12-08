@@ -5,6 +5,10 @@ export const taskStatuses = {
   completed: ["Completed", "success"],
 };
 
+export function taskProjectName(task) {
+  return task?.project?.name?.trim() || "Project unavailable";
+}
+
 export const taskPriorities = {
   low: ["Low", "neutral"],
   medium: ["Medium", "info"],

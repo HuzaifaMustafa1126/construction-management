@@ -49,7 +49,7 @@ The S4.10.6 production build reports the size warning on the shared application 
 
 ## Tasks lists
 
-The lazy `/tasks` workspace page and the Tasks tab on `/projects/:id` use the same list and require `tasks.view`. The project tab mounts on selection and remains subject to project visibility. Task list query keys include company ID, user ID, global or project scope, and normalized API parameters. The list uses shared filters, badges, table, and server pagination patterns. It resolves phase and team names for at most one project at a time.
+The lazy `/tasks` workspace page and the Tasks tab on `/projects/:id` use the same list and require `tasks.view`. The project tab mounts on selection and remains subject to project visibility. Task list query keys include company ID, user ID, global or project scope, and normalized API parameters. The list uses shared filters, badges, table, and server pagination patterns. Phase lookups remain project-scoped. Tasks display assignee and creator summaries from the task response, including when the global list spans projects.
 
 Both Tasks views open the same create modal. The global view reuses the server-backed project picker and the project tab locks the project context. Creation refreshes the current identity's global and affected project task lists and project progress queries. Modal relationship lookups stay scoped to the selected project.
 

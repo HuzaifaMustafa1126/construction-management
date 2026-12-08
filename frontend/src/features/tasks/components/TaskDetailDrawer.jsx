@@ -7,16 +7,14 @@ import {
 } from "../../../components/ui/AppUI";
 import { AppAlert, TabNavigation } from "../../../components/ui/Controls";
 import { useAuth } from "../../auth/context/AuthContext";
-import {
-  useProject,
-  useProjectTeam,
-} from "../../projects/hooks/useProjects";
+import { useProjectTeam } from "../../projects/hooks/useProjects";
 import {
   useProjectMilestone,
   useProjectPhases,
 } from "../../projects/hooks/useProjectSchedule";
+import TaskPerson from "./TaskPerson";
 import { useTaskDetail } from "../hooks/useTasks";
-import { taskPriorities, taskStatuses } from "../taskLabels";
+import { taskPriorities, taskProjectName, taskStatuses } from "../taskLabels";
 import TaskChecklistPanel from "./TaskChecklistPanel";
 import TaskCommentsPanel from "./TaskCommentsPanel";
 import TaskAttachmentsPanel from "./TaskAttachmentsPanel";
@@ -36,7 +34,7 @@ const errorMessages = {
   network: "Could not connect to the server.",
 };
 
-export default function TaskDetailDrawer({ taskId, projectId, projectName, onClose }) {
+export default function TaskDetailDrawer({ taskId, projectId, onClose }) {
   const [section, setSection] = useState("Overview");
   const [commentPage, setCommentPage] = useState(1);
   const [attachmentPage, setAttachmentPage] = useState(1);
@@ -103,7 +101,7 @@ export default function TaskDetailDrawer({ taskId, projectId, projectName, onClo
               hidden={section !== name}
             >
               {section === name && name === "Overview" && (
-                <TaskOverview task={task} projectName={projectName} />
+                <TaskOverview task={task} />
               )}
               {section === name && name === "Checklist" && (
                 <TaskChecklistPanel key={task.id} taskId={task.id} />
@@ -146,20 +144,15 @@ export default function TaskDetailDrawer({ taskId, projectId, projectName, onClo
   );
 }
 
-function TaskOverview({ task, projectName }) {
+function TaskOverview({ task }) {
   const { can } = useAuth();
   const lookupId = can("projects.view") ? task.project_id : undefined;
-  const project = useProject(!projectName ? lookupId : undefined);
   const phases = useProjectPhases(task.phase_id != null ? lookupId : undefined);
   const milestone = useProjectMilestone(lookupId, task.milestone_id);
-  const team = useProjectTeam(lookupId, task.assigned_to != null || task.created_by != null);
+  useProjectTeam(lookupId, task.assigned_to != null || task.created_by != null);
   const phase = phases.isSuccess
     ? phases.data.find(({ id }) => String(id) === String(task.phase_id))
     : undefined;
-  const userName = (id) =>
-    (team.isSuccess && team.data.find((member) => String(member.id) === String(id))?.name) ||
-    `User #${id}`;
-
   return (
     <>
       <h3>Overview</h3>
@@ -173,15 +166,15 @@ function TaskOverview({ task, projectName }) {
       <section>
         <h4>Relationships</h4>
         <dl>
-          <Detail label="Project">{projectName || (project.isSuccess && project.data.name) || `Project #${task.project_id}`}</Detail>
+          <Detail label="Project">{taskProjectName(task)}</Detail>
           <Detail label="Phase">{task.phase_id == null ? "No Phase" : phase?.name || `Phase #${task.phase_id}`}</Detail>
           <Detail label="Milestone">
             {task.milestone_id == null
               ? "No Milestone"
               : (milestone.isSuccess && milestone.data.name) || `Milestone #${task.milestone_id}`}
           </Detail>
-          <Detail label="Assigned to">{task.assigned_to == null ? "Unassigned" : userName(task.assigned_to)}</Detail>
-          <Detail label="Created by">{task.created_by == null ? unavailable : userName(task.created_by)}</Detail>
+          <Detail label="Assigned to"><TaskPerson person={task.assignee} unassigned={task.assigned_to == null} /></Detail>
+          <Detail label="Created by"><TaskPerson person={task.creator} /></Detail>
         </dl>
       </section>
       <section>

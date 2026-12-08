@@ -31,7 +31,6 @@ function actionError(error, fallback) {
 export default function TaskActionDialog({
   action,
   row,
-  projectName,
   onClose,
 }) {
   const detail = useTaskDetail(action === "delete" ? undefined : row.id);
@@ -50,7 +49,6 @@ export default function TaskActionDialog({
       <TaskFormModal
         task={detail.data}
         projectId={detail.data.project_id}
-        projectName={projectName}
         onClose={onClose}
       />
     ) : (

@@ -1,16 +1,14 @@
 /* eslint-disable react/prop-types */
 import { useDraggable } from "@dnd-kit/core";
 import { AppBadge, AppIcon } from "../../../components/ui/AppUI";
-import { taskPriorities } from "../taskLabels";
+import TaskPerson from "./TaskPerson";
+import { taskPriorities, taskProjectName } from "../taskLabels";
 
 export default function KanbanTaskCard({
   task,
   canDrag,
   statusPending,
   projectId,
-  selected,
-  lookupId,
-  assigneeNames,
   renderActions,
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
@@ -20,17 +18,6 @@ export default function KanbanTaskCard({
       disabled: !canDrag || statusPending,
     });
   const rowProjectId = String(task.project_id);
-  const projectName =
-    rowProjectId === selected?.value
-      ? selected.label
-      : `Project #${rowProjectId}`;
-  const assigneeName =
-    rowProjectId === String(lookupId) &&
-    assigneeNames.get(String(task.assigned_to));
-  const assignee =
-    task.assigned_to == null
-      ? "Unassigned"
-      : assigneeName || `User #${task.assigned_to}`;
   const [priority, tone] = taskPriorities[task.priority] ?? [
     "Unknown",
     "neutral",
@@ -60,7 +47,7 @@ export default function KanbanTaskCard({
         <h4>{task.title}</h4>
       )}
       {statusPending && <span className="tasks-kanban-saving">Saving status…</span>}
-      {!projectId && <p>{projectName}</p>}
+      {!projectId && <p>{taskProjectName(task)}</p>}
       <div className="tasks-kanban-card-actions">
         <AppBadge tone={tone}>{priority}</AppBadge>
         {(!projectId || String(projectId) === rowProjectId) &&
@@ -69,7 +56,7 @@ export default function KanbanTaskCard({
       <dl>
         <div>
           <dt>Assigned to</dt>
-          <dd>{assignee}</dd>
+          <dd><TaskPerson person={task.assignee} unassigned={task.assigned_to == null} /></dd>
         </div>
         <div>
           <dt>Due date</dt>

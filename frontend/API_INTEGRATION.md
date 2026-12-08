@@ -221,9 +221,11 @@ Creates and defaults return 201, reads and updates return 200, and deletes retur
 
 ## Tasks lists
 
+Task responses retain `assigned_to` and `created_by` and include nullable `assignee` and `creator` summaries. Each available summary contains a same-company display name. Authorized internal project viewers may also receive a project `responsibility`, or a `company_role` label for a Company Admin or Project Manager without a project responsibility. Client summaries contain only the display name of a current project member.
+
 `GET /api/v1/tasks` returns the caller's visible tasks. `GET /api/v1/projects/{id}/tasks` scopes the same list to a visible project. Both require `tasks.view` and return `{ data, links, meta }`. The frontend sends `search`, `status`, `priority`, inclusive due-date bounds `date_from` and `date_to`, and `page`, `per_page`, `sort`, and `direction`. It sends `project_id` only on the global list. The list defaults to 15 rows sorted by position ascending. Supported frontend sort fields are `position`, `due_date`, `start_date`, `created_at`, and `title`.
 
-The task resource returns relationship IDs. The frontend resolves phase and assignee names through authorized project-scoped lookups when a project is known and uses ID labels where a name is unavailable. Both task reads pass TanStack Query's cancellation signal to the shared Axios client.
+Task responses include a nullable `project` summary containing only `id` and `name`. Laravel loads it for callers with `projects.view` and access to the task's project in their company. Task views read project, assignee and creator names from these summaries. Project-scoped phase name lookups are unchanged. Task reads pass TanStack Query's cancellation signal to the shared Axios client.
 
 `POST /api/v1/projects/{id}/tasks` returns 201 with `{ data: task }`. Laravel checks `tasks.create` and project update access, plus `tasks.assign` for a non-null assignee and `tasks.complete` for a non-`todo` initial status. The client omits assignment and status keys when their permissions are absent. Laravel owns completion progress and timestamps, project and company scope, and initial position.
 

@@ -21,7 +21,7 @@ import {
   taskSchema,
   updateTaskPayload,
 } from "../schemas/taskSchema";
-import { taskPriorities, taskStatuses } from "../taskLabels";
+import { taskPriorities, taskStatuses, taskProjectName } from "../taskLabels";
 import { TaskProjectPicker } from "./TaskFilters";
 import "./taskFormModal.css";
 
@@ -254,7 +254,7 @@ export default function TaskFormModal({
           {projectId ? (
             <AppInput
               label="Project"
-              value={projectName || `Project #${projectId}`}
+              value={task ? taskProjectName(task) : projectName || "Project unavailable"}
               readOnly
             />
           ) : (
