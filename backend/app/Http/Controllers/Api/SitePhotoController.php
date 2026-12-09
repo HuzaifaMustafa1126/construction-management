@@ -14,13 +14,16 @@ use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Support\Tenancy\TenantContext;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use RuntimeException;
 use Throwable;
 
 class SitePhotoController extends Controller
@@ -84,10 +87,9 @@ class SitePhotoController extends Controller
                 return $photo;
             });
         } catch (Throwable $e) {
-            foreach ($stored as $path) {
-                Storage::disk(self::DISK)->delete($path);
-            }
-            throw $e;
+            $this->cleanupFailedUpload($stored, $tenant->companyId(), $project->id);
+
+            throw new RuntimeException('The site photo upload could not be completed.', previous: $e);
         }
 
         return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Site photo uploaded successfully.'], 201);
@@ -106,7 +108,10 @@ class SitePhotoController extends Controller
         try {
             $photos = DB::transaction(function () use ($request, $tenant, $project, &$stored) {
                 $metadata = Arr::except($request->validated(), 'photos');
-                $photos = collect($request->file('photos'))->map(fn (UploadedFile $file) => $this->persist($file, $metadata, $tenant->companyId(), $project->id, $request->user()->id, $stored));
+                $photos = collect();
+                foreach ($request->file('photos') as $file) {
+                    $photos->push($this->persist($file, $metadata, $tenant->companyId(), $project->id, $request->user()->id, $stored));
+                }
                 activity('site_photos')->causedBy($request->user())->event('site_photo.batch_uploaded')->withProperties([
                     'company_id' => $tenant->companyId(), 'project_id' => $project->id, 'photo_ids' => $photos->pluck('id')->all(), 'count' => $photos->count(),
                 ])->log('site_photo.batch_uploaded');
@@ -114,10 +119,9 @@ class SitePhotoController extends Controller
                 return $photos;
             });
         } catch (Throwable $e) {
-            foreach ($stored as $path) {
-                Storage::disk(self::DISK)->delete($path);
-            }
-            throw $e;
+            $this->cleanupFailedUpload($stored, $tenant->companyId(), $project->id);
+
+            throw new RuntimeException('The site photo upload could not be completed.', previous: $e);
         }
         $photos->each->load('uploader:id,name');
 
@@ -160,79 +164,71 @@ class SitePhotoController extends Controller
 
     public function update(UpdateSitePhotoRequest $request, TenantContext $tenant, int $id, int $photoId): JsonResponse
     {
-        $photo = $this->photo($request, $tenant, $id, $photoId, false);
-        if (! $photo) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('photos.update') || ! $request->user()->can('update', $photo)) {
-            return $this->forbidden();
-        }
-        $before = $photo->only(array_keys($request->validated()));
-        $photo->update($request->validated());
-        $this->log($request, $photo, 'site_photo.updated', ['before' => $before, 'after' => $photo->only(array_keys($request->validated()))]);
+        return $this->mutatePhoto($request, $tenant, $id, $photoId, function (SitePhoto $photo) use ($request): JsonResponse {
+            if (! $request->user()->can('photos.update') || ! $request->user()->can('update', $photo)) {
+                return $this->forbidden();
+            }
+            $before = $photo->only(array_keys($request->validated()));
+            $photo->update($request->validated());
+            $this->log($request, $photo, 'site_photo.updated', ['before' => $before, 'after' => $photo->only(array_keys($request->validated()))]);
 
-        return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Site photo updated successfully.']);
+            return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Site photo updated successfully.']);
+        });
     }
 
     public function review(ReviewSitePhotoRequest $request, TenantContext $tenant, int $id, int $photoId): JsonResponse
     {
-        $photo = $this->photo($request, $tenant, $id, $photoId, false);
-        if (! $photo) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('photos.approve') || ! $request->user()->can('review', $photo)) {
-            return $this->forbidden();
-        }
-        if ($photo->approval_status !== 'pending') {
-            return $this->transitionError();
-        }
-        $v = $request->validated();
-        $photo->approval_status = $v['action'] === 'approve' ? 'approved' : 'rejected';
-        $photo->review_notes = $v['review_notes'] ?? null;
-        $photo->reviewed_by = $request->user()->id;
-        $photo->reviewed_at = now();
-        $photo->is_client_visible = false;
-        $photo->save();
-        $event = $v['action'] === 'approve' ? 'site_photo.approved' : 'site_photo.rejected';
-        $this->log($request, $photo, $event, ['action' => $v['action'], 'review_notes' => $photo->review_notes]);
+        return $this->mutatePhoto($request, $tenant, $id, $photoId, function (SitePhoto $photo) use ($request): JsonResponse {
+            if (! $request->user()->can('photos.approve') || ! $request->user()->can('review', $photo)) {
+                return $this->forbidden();
+            }
+            if ($photo->approval_status !== 'pending') {
+                return $this->transitionError();
+            }
+            $v = $request->validated();
+            $photo->approval_status = $v['action'] === 'approve' ? 'approved' : 'rejected';
+            $photo->review_notes = $v['review_notes'] ?? null;
+            $photo->reviewed_by = $request->user()->id;
+            $photo->reviewed_at = now();
+            $photo->is_client_visible = false;
+            $photo->save();
+            $event = $v['action'] === 'approve' ? 'site_photo.approved' : 'site_photo.rejected';
+            $this->log($request, $photo, $event, ['action' => $v['action'], 'review_notes' => $photo->review_notes]);
 
-        return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Site photo reviewed successfully.']);
+            return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Site photo reviewed successfully.']);
+        });
     }
 
     public function visibility(UpdateSitePhotoVisibilityRequest $request, TenantContext $tenant, int $id, int $photoId): JsonResponse
     {
-        $photo = $this->photo($request, $tenant, $id, $photoId, false);
-        if (! $photo) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('photos.approve') || ! $request->user()->can('visibility', $photo)) {
-            return $this->forbidden();
-        }
-        $visible = $request->validated('is_client_visible');
-        if ($visible && $photo->approval_status !== 'approved') {
-            return response()->json(['message' => 'Only approved photos can be made client-visible.', 'errors' => ['is_client_visible' => ['Only approved photos can be made client-visible.']]], 422);
-        }
-        $before = $photo->is_client_visible;
-        $photo->is_client_visible = $visible;
-        $photo->save();
-        $this->log($request, $photo, 'site_photo.visibility_changed', ['before' => $before, 'after' => $visible]);
+        return $this->mutatePhoto($request, $tenant, $id, $photoId, function (SitePhoto $photo) use ($request): JsonResponse {
+            if (! $request->user()->can('photos.approve') || ! $request->user()->can('visibility', $photo)) {
+                return $this->forbidden();
+            }
+            $visible = $request->validated('is_client_visible');
+            if ($visible && $photo->approval_status !== 'approved') {
+                return response()->json(['message' => 'Only approved photos can be made client-visible.', 'errors' => ['is_client_visible' => ['Only approved photos can be made client-visible.']]], 422);
+            }
+            $before = $photo->is_client_visible;
+            $photo->is_client_visible = $visible;
+            $photo->save();
+            $this->log($request, $photo, 'site_photo.visibility_changed', ['before' => $before, 'after' => $visible]);
 
-        return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Client visibility updated successfully.']);
+            return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Client visibility updated successfully.']);
+        });
     }
 
     public function destroy(Request $request, TenantContext $tenant, int $id, int $photoId): JsonResponse
     {
-        $photo = $this->photo($request, $tenant, $id, $photoId, false);
-        if (! $photo) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('photos.delete') || ! $request->user()->can('delete', $photo)) {
-            return $this->forbidden();
-        }
-        $this->log($request, $photo, 'site_photo.deleted', ['file_retained' => true]);
-        $photo->delete();
+        return $this->mutatePhoto($request, $tenant, $id, $photoId, function (SitePhoto $photo) use ($request): JsonResponse {
+            if (! $request->user()->can('photos.delete') || ! $request->user()->can('delete', $photo)) {
+                return $this->forbidden();
+            }
+            $this->log($request, $photo, 'site_photo.deleted', ['file_retained' => true]);
+            $photo->delete();
 
-        return response()->json(['message' => 'Site photo deleted successfully.']);
+            return response()->json(['message' => 'Site photo deleted successfully.']);
+        });
     }
 
     public function reportPhotos(Request $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
@@ -264,15 +260,23 @@ class SitePhotoController extends Controller
         };
         $name = Str::uuid().'.'.$extension;
         $path = "companies/{$companyId}/projects/{$projectId}/site-photos/{$name}";
-        if (! Storage::disk(self::DISK)->putFileAs(dirname($path), $file, $name)) {
-            throw new \RuntimeException('The photo could not be stored.');
+        $disk = Storage::disk(self::DISK);
+        if ($disk->exists($path)) {
+            throw new RuntimeException('The photo could not be stored.');
         }
-        $stored[] = $path;
+
+        // Register the new path before the write so cleanup also covers partial writes.
+        $stored[] = ['disk' => self::DISK, 'path' => $path];
+        if ($disk->putFileAs(dirname($path), $file, $name) === false) {
+            throw new RuntimeException('The photo could not be stored.');
+        }
         $photo = new SitePhoto($metadata);
         $photo->forceFill(['company_id' => $companyId, 'project_id' => $projectId, 'uploaded_by' => $userId,
             'original_filename' => basename($file->getClientOriginalName()), 'stored_filename' => $name, 'storage_disk' => self::DISK, 'storage_path' => $path,
             'mime_type' => $mime, 'file_size' => $file->getSize(), 'approval_status' => 'pending', 'is_client_visible' => false]);
-        $photo->save();
+        if (! $photo->save()) {
+            throw new RuntimeException('The photo metadata could not be saved.');
+        }
 
         return $photo;
     }
@@ -284,14 +288,47 @@ class SitePhotoController extends Controller
         return $project && $request->user()->can('view', $project) ? $project : null;
     }
 
-    private function photo(Request $request, TenantContext $tenant, int $projectId, int $photoId, bool $enforceView = true): ?SitePhoto
+    private function photo(Request $request, TenantContext $tenant, int $projectId, int $photoId, bool $enforceView = true, bool $lock = false): ?SitePhoto
     {
-        if (! $this->project($request, $tenant, $projectId)) {
+        $project = $this->project($request, $tenant, $projectId);
+        if (! $project) {
             return null;
         }
-        $photo = SitePhoto::query()->forCompany($tenant->companyId())->where('project_id', $projectId)->find($photoId);
+        $photo = SitePhoto::query()->forCompany($tenant->companyId())->where('project_id', $project->id)->when($lock, fn ($query) => $query->lockForUpdate())->find($photoId);
+        $photo?->setRelation('project', $project);
 
         return $photo && (! $enforceView || $request->user()->can('view', $photo)) ? $photo : null;
+    }
+
+    private function mutatePhoto(Request $request, TenantContext $tenant, int $projectId, int $photoId, Closure $action): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $tenant, $projectId, $photoId, $action): JsonResponse {
+            $photo = $this->photo($request, $tenant, $projectId, $photoId, enforceView: false, lock: true);
+
+            return $photo ? $action($photo) : $this->notFound();
+        }, attempts: 3);
+    }
+
+    private function cleanupFailedUpload(array $stored, int $companyId, int $projectId): void
+    {
+        foreach ($stored as $file) {
+            try {
+                $disk = Storage::disk($file['disk']);
+                if (! $disk->exists($file['path']) || $disk->delete($file['path'])) {
+                    continue;
+                }
+                $failure = 'delete_returned_false';
+            } catch (Throwable $exception) {
+                $failure = $exception::class;
+            }
+
+            rescue(fn () => Log::warning('Failed to clean up a site photo upload.', [
+                'company_id' => $companyId,
+                'project_id' => $projectId,
+                'disk' => $file['disk'],
+                'failure' => $failure,
+            ]), report: false);
+        }
     }
 
     private function load(SitePhoto $photo): SitePhoto

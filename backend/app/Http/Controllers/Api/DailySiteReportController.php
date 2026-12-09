@@ -13,10 +13,13 @@ use App\Http\Resources\Api\V1\DailySiteReportResource;
 use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Support\Tenancy\TenantContext;
+use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class DailySiteReportController extends Controller
 {
@@ -79,7 +82,7 @@ class DailySiteReportController extends Controller
             $report->status = 'draft';
             $report->is_client_visible = false;
             $report->total_workers_present = collect($workers)->sum('workers_present');
-            $report->save();
+            $this->saveWithDateValidation($report);
             $this->replaceWorkers($report, $workers);
             $this->log($request, $report, 'site_report.created', ['after' => $this->safeFields($report)]);
 
@@ -102,133 +105,124 @@ class DailySiteReportController extends Controller
 
     public function update(UpdateDailySiteReportRequest $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
     {
-        $report = $this->report($request, $tenant, $id, $reportId);
-        if (! $report) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('site_reports.update') || ! $request->user()->can('update', $report)) {
-            return $this->forbidden();
-        }
-        $validated = $request->validated();
-        $hasWorkers = array_key_exists('workers', $validated);
-        $workers = Arr::pull($validated, 'workers', []);
-        $before = $report->only(array_keys($validated));
-        DB::transaction(function () use ($report, $validated, $hasWorkers, $workers): void {
+        return $this->mutateReport($request, $tenant, $id, $reportId, function (DailySiteReport $report) use ($request): JsonResponse {
+            if (! $request->user()->can('site_reports.update') || ! $request->user()->can('update', $report)) {
+                return $this->forbidden();
+            }
+            $validated = $request->validated();
+            $hasWorkers = array_key_exists('workers', $validated);
+            $workers = Arr::pull($validated, 'workers', []);
+            $before = $report->only(array_keys($validated));
             $report->fill($validated);
             if ($hasWorkers) {
                 $report->total_workers_present = collect($workers)->sum('workers_present');
             }
-            $report->save();
+            $this->saveWithDateValidation($report);
             if ($hasWorkers) {
                 $this->replaceWorkers($report, $workers);
             }
-        });
-        $this->log($request, $report, 'site_report.updated', [
-            'before' => $before, 'after' => $report->only(array_keys($validated)),
-            'workforce_replaced' => $hasWorkers,
-        ]);
+            $this->log($request, $report, 'site_report.updated', [
+                'before' => $before, 'after' => $report->only(array_keys($validated)),
+                'workforce_replaced' => $hasWorkers,
+            ]);
 
-        return response()->json(['data' => new DailySiteReportResource($this->load($report)),
-            'message' => 'Daily site report updated successfully.']);
+            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)),
+                'message' => 'Daily site report updated successfully.']);
+        });
     }
 
     public function submit(SubmitDailySiteReportRequest $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
     {
-        $report = $this->report($request, $tenant, $id, $reportId);
-        if (! $report) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('site_reports.update') || ! $request->user()->can('submit', $report)) {
-            return $this->forbidden();
-        }
-        if (! in_array($report->status, ['draft', 'changes_required'], true)) {
-            return $this->transitionError();
-        }
-        if (blank($report->title) || blank($report->work_completed)) {
-            return response()->json(['message' => 'The report is incomplete.', 'errors' => [
-                'report' => ['A title and completed-work summary are required before submission.'],
-            ]], 422);
-        }
-        $before = $report->status;
-        $report->status = 'submitted';
-        $report->submitted_by = $request->user()->id;
-        $report->submitted_at = now();
-        $report->reviewed_by = null;
-        $report->reviewed_at = null;
-        $report->review_notes = null;
-        $report->is_client_visible = false;
-        $report->save();
-        $this->log($request, $report, 'site_report.submitted', ['before' => $before, 'after' => 'submitted']);
+        return $this->mutateReport($request, $tenant, $id, $reportId, function (DailySiteReport $report) use ($request): JsonResponse {
+            if (! $request->user()->can('site_reports.update') || ! $request->user()->can('submit', $report)) {
+                return $this->forbidden();
+            }
+            if (! in_array($report->status, ['draft', 'changes_required'], true)) {
+                return $this->transitionError();
+            }
+            if (blank($report->title) || blank($report->work_completed)) {
+                return response()->json(['message' => 'The report is incomplete.', 'errors' => [
+                    'report' => ['A title and completed-work summary are required before submission.'],
+                ]], 422);
+            }
+            $before = $report->status;
+            $report->status = 'submitted';
+            $report->submitted_by = $request->user()->id;
+            $report->submitted_at = now();
+            $report->reviewed_by = null;
+            $report->reviewed_at = null;
+            $report->review_notes = null;
+            $report->is_client_visible = false;
+            $report->save();
+            $this->log($request, $report, 'site_report.submitted', ['before' => $before, 'after' => 'submitted']);
 
-        return response()->json(['data' => new DailySiteReportResource($this->load($report)), 'message' => 'Daily site report submitted successfully.']);
+            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)), 'message' => 'Daily site report submitted successfully.']);
+        });
     }
 
     public function review(ReviewDailySiteReportRequest $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
     {
-        $report = $this->report($request, $tenant, $id, $reportId);
-        if (! $report) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('daily_reports.approve') || ! $request->user()->can('review', $report)) {
-            return $this->forbidden();
-        }
-        if ($report->status !== 'submitted') {
-            return $this->transitionError();
-        }
-        $validated = $request->validated();
-        $approved = $validated['action'] === 'approve';
-        $report->status = $approved ? 'approved' : 'changes_required';
-        $report->reviewed_by = $request->user()->id;
-        $report->reviewed_at = now();
-        $report->review_notes = $validated['review_notes'] ?? null;
-        $report->is_client_visible = $approved && ($validated['publish_to_clients'] ?? false);
-        $report->save();
-        $event = $approved ? 'site_report.approved' : 'site_report.changes_requested';
-        $this->log($request, $report, $event, [
-            'action' => $validated['action'],
-            'review_notes' => $report->review_notes,
-            'is_client_visible' => $report->is_client_visible,
-        ]);
+        return $this->mutateReport($request, $tenant, $id, $reportId, function (DailySiteReport $report) use ($request): JsonResponse {
+            if (! $request->user()->can('daily_reports.approve') || ! $request->user()->can('review', $report)) {
+                return $this->forbidden();
+            }
+            $validated = $request->validated();
+            if (($validated['publish_to_clients'] ?? false) && ! $request->user()->can('visibility', $report)) {
+                return $this->forbidden();
+            }
+            if ($report->status !== 'submitted') {
+                return $this->transitionError();
+            }
+            $approved = $validated['action'] === 'approve';
+            $report->status = $approved ? 'approved' : 'changes_required';
+            $report->reviewed_by = $request->user()->id;
+            $report->reviewed_at = now();
+            $report->review_notes = $validated['review_notes'] ?? null;
+            $report->is_client_visible = $approved && ($validated['publish_to_clients'] ?? false);
+            $report->save();
+            $event = $approved ? 'site_report.approved' : 'site_report.changes_requested';
+            $this->log($request, $report, $event, [
+                'action' => $validated['action'],
+                'review_notes' => $report->review_notes,
+                'is_client_visible' => $report->is_client_visible,
+            ]);
 
-        return response()->json(['data' => new DailySiteReportResource($this->load($report)), 'message' => 'Daily site report reviewed successfully.']);
+            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)), 'message' => 'Daily site report reviewed successfully.']);
+        });
     }
 
     public function visibility(UpdateDailySiteReportVisibilityRequest $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
     {
-        $report = $this->report($request, $tenant, $id, $reportId);
-        if (! $report) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('daily_reports.approve') || ! $request->user()->can('visibility', $report)) {
-            return $this->forbidden();
-        }
-        $visible = $request->validated('is_client_visible');
-        if ($visible && $report->status !== 'approved') {
-            return response()->json(['message' => 'Only approved reports can be made client-visible.', 'errors' => [
-                'is_client_visible' => ['Only approved reports can be made client-visible.'],
-            ]], 422);
-        }
-        $before = $report->is_client_visible;
-        $report->is_client_visible = $visible;
-        $report->save();
-        $this->log($request, $report, 'site_report.visibility_changed', ['before' => $before, 'after' => $visible]);
+        return $this->mutateReport($request, $tenant, $id, $reportId, function (DailySiteReport $report) use ($request): JsonResponse {
+            if (! $request->user()->can('daily_reports.approve') || ! $request->user()->can('visibility', $report)) {
+                return $this->forbidden();
+            }
+            $visible = $request->validated('is_client_visible');
+            if ($visible && $report->status !== 'approved') {
+                return response()->json(['message' => 'Only approved reports can be made client-visible.', 'errors' => [
+                    'is_client_visible' => ['Only approved reports can be made client-visible.'],
+                ]], 422);
+            }
+            $before = $report->is_client_visible;
+            $report->is_client_visible = $visible;
+            $report->save();
+            $this->log($request, $report, 'site_report.visibility_changed', ['before' => $before, 'after' => $visible]);
 
-        return response()->json(['data' => new DailySiteReportResource($this->load($report)), 'message' => 'Client visibility updated successfully.']);
+            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)), 'message' => 'Client visibility updated successfully.']);
+        });
     }
 
     public function destroy(Request $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
     {
-        $report = $this->report($request, $tenant, $id, $reportId);
-        if (! $report) {
-            return $this->notFound();
-        }
-        if (! $request->user()->can('site_reports.delete') || ! $request->user()->can('delete', $report)) {
-            return $this->forbidden();
-        }
-        $this->log($request, $report, 'site_report.deleted', ['workers_preserved' => $report->workers()->count()]);
-        $report->delete();
+        return $this->mutateReport($request, $tenant, $id, $reportId, function (DailySiteReport $report) use ($request): JsonResponse {
+            if (! $request->user()->can('site_reports.delete') || ! $request->user()->can('delete', $report)) {
+                return $this->forbidden();
+            }
+            $this->log($request, $report, 'site_report.deleted', ['workers_preserved' => $report->workers()->lockForUpdate()->get(['id'])->count()]);
+            $report->delete();
 
-        return response()->json(['message' => 'Daily site report deleted successfully.']);
+            return response()->json(['message' => 'Daily site report deleted successfully.']);
+        });
     }
 
     private function project(Request $request, TenantContext $tenant, int $id): ?Project
@@ -238,16 +232,50 @@ class DailySiteReportController extends Controller
         return $project && $request->user()->can('view', $project) ? $project : null;
     }
 
-    private function report(Request $request, TenantContext $tenant, int $projectId, int $reportId): ?DailySiteReport
+    private function report(Request $request, TenantContext $tenant, int $projectId, int $reportId, bool $lock = false): ?DailySiteReport
     {
         $project = $this->project($request, $tenant, $projectId);
         if (! $project) {
             return null;
         }
         $report = DailySiteReport::query()->forCompany($tenant->companyId())
-            ->where('project_id', $project->id)->find($reportId);
+            ->where('project_id', $project->id)->when($lock, fn ($query) => $query->lockForUpdate())->find($reportId);
+        $report?->setRelation('project', $project);
 
         return $report && $request->user()->can('view', $report) ? $report : null;
+    }
+
+    private function mutateReport(Request $request, TenantContext $tenant, int $projectId, int $reportId, Closure $action): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $tenant, $projectId, $reportId, $action): JsonResponse {
+            $report = $this->report($request, $tenant, $projectId, $reportId, lock: true);
+
+            return $report ? $action($report) : $this->notFound();
+        }, attempts: 3);
+    }
+
+    private function saveWithDateValidation(DailySiteReport $report): void
+    {
+        try {
+            $report->save();
+        } catch (UniqueConstraintViolationException $exception) {
+            [$sqlState, $code, $message] = ($exception->errorInfo ?? []) + [null, null, ''];
+            $duplicateDate = match ($report->getConnection()->getDriverName()) {
+                'mysql', 'mariadb' => $sqlState === '23000' && (int) $code === 1062
+                    && preg_match("/for key '(?:daily_site_reports\.)?daily_site_reports_project_id_active_report_date_unique'$/i", $message),
+                'sqlite' => $sqlState === '23000' && in_array((int) $code, [19, 2067], true)
+                    && $message === 'UNIQUE constraint failed: daily_site_reports.project_id, daily_site_reports.active_report_date',
+                default => false,
+            };
+
+            if (! $duplicateDate) {
+                throw $exception;
+            }
+
+            throw ValidationException::withMessages([
+                'report_date' => ['An active daily report already exists for this project and date.'],
+            ]);
+        }
     }
 
     private function replaceWorkers(DailySiteReport $report, array $workers): void
@@ -260,9 +288,14 @@ class DailySiteReportController extends Controller
         }
     }
 
-    private function load(DailySiteReport $report): DailySiteReport
+    private function load(DailySiteReport $report, bool $lockWorkers = false): DailySiteReport
     {
-        return $report->load(['project:id,name,code', 'creator:id,name', 'workers']);
+        return $report->load([
+            'project:id,name,code',
+            'creator:id,name',
+            // A locking read sees workers committed before the report lock was acquired.
+            'workers' => fn ($query) => $query->when($lockWorkers, fn ($query) => $query->lockForUpdate()),
+        ]);
     }
 
     private function safeFields(DailySiteReport $report): array

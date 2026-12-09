@@ -7,10 +7,14 @@ use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Models\User;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Mockery;
+use RuntimeException;
+use Spatie\Activitylog\Models\Activity;
 use Tests\TestCase;
 
 class SitePhotosTest extends TestCase
@@ -161,6 +165,115 @@ class SitePhotosTest extends TestCase
         $this->assertSame('site_photo.updated', $log->event);
         $this->assertStringNotContainsString('storage_path', strtolower($log->properties));
         $this->assertStringNotContainsString('token', strtolower($log->properties));
+    }
+
+    public function test_batch_storage_failure_cleans_new_originals_and_preserves_existing_photo(): void
+    {
+        $existing = $this->photo();
+        $disk = Storage::disk('local');
+        $faultingDisk = Mockery::mock($disk);
+        $faultingDisk->shouldReceive('putFileAs')->once()->ordered()->andReturnUsing(
+            function ($directory, $file, $name) use ($disk): string {
+                $path = $disk->putFileAs($directory, $file, $name);
+                $disk->assertExists($path);
+
+                return $path;
+            }
+        );
+        $faultingDisk->shouldReceive('putFileAs')->once()->ordered()->andReturnUsing(
+            function ($directory, $file, $name) use ($disk): bool {
+                // Model an adapter that leaves a partial original behind on failure.
+                $disk->put($directory.'/'.$name, 'partial');
+
+                return false;
+            }
+        );
+        Storage::set('local', $faultingDisk);
+
+        $this->withToken($this->token($this->admin))->post($this->url().'/batch', $this->batchPayload())
+            ->assertInternalServerError();
+
+        $this->assertFailedBatchPreservedExistingPhoto($existing, $disk);
+    }
+
+    public function test_batch_activity_failure_rolls_back_attempted_event_rows_and_originals(): void
+    {
+        $existing = $this->photo();
+        $disk = Storage::disk('local');
+        config(['app.debug' => true]);
+        $beforeRollback = [];
+        Activity::created(function (Activity $activity) use ($disk, &$beforeRollback): void {
+            if ($activity->event === 'site_photo.batch_uploaded') {
+                $files = $disk->allFiles();
+                $beforeRollback = [
+                    'files' => count($files),
+                    'photos' => DB::table('site_photos')->count(),
+                    'events' => DB::table('activity_log')->where('event', 'site_photo.batch_uploaded')->count(),
+                ];
+                throw new RuntimeException('Simulated failure while handling '.$files[0]);
+            }
+        });
+
+        $response = $this->withToken($this->token($this->admin))->post($this->url().'/batch', $this->batchPayload())
+            ->assertInternalServerError()
+            ->assertJsonPath('message', 'The site photo upload could not be completed.');
+        $this->assertSame(['files' => 3, 'photos' => 3, 'events' => 1], $beforeRollback);
+        $this->assertStringNotContainsString('/site-photos/', json_encode($response->json(), JSON_UNESCAPED_SLASHES));
+
+        $this->assertFailedBatchPreservedExistingPhoto($existing, $disk);
+    }
+
+    public function test_stale_photo_reviews_and_uploader_metadata_update_are_rejected(): void
+    {
+        $photo = $this->photo(['uploaded_by' => $this->supervisor->id, 'caption' => 'Original caption']);
+        $url = $this->url()."/{$photo->id}";
+        $this->withToken($this->token($this->admin))->postJson($url.'/review', ['action' => 'approve'])->assertOk();
+        $this->postJson($url.'/review', ['action' => 'approve'])
+            ->assertUnprocessable()->assertJsonValidationErrors('approval_status');
+        $this->postJson($url.'/review', ['action' => 'reject', 'review_notes' => 'Late rejection'])
+            ->assertUnprocessable()->assertJsonValidationErrors('approval_status');
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->supervisor))->patchJson($url, ['caption' => 'Stale caption'])->assertForbidden();
+        $this->assertDatabaseHas('site_photos', [
+            'id' => $photo->id, 'approval_status' => 'approved', 'caption' => 'Original caption',
+            'reviewed_by' => $this->admin->id, 'is_client_visible' => false,
+        ]);
+        $this->assertSame(1, DB::table('activity_log')->where('event', 'site_photo.approved')->count());
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.rejected']);
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.updated']);
+    }
+
+    public function test_photo_mutations_reject_wrong_project_and_foreign_tenant(): void
+    {
+        $photo = $this->photo();
+        $otherProject = $this->makeProject($this->company, $this->admin, 'PHOTO-C');
+        $this->withToken($this->token($this->admin))
+            ->postJson("/api/v1/projects/{$otherProject->id}/photos/{$photo->id}/review", ['action' => 'approve'])
+            ->assertNotFound();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->foreignAdmin))
+            ->postJson($this->url()."/{$photo->id}/review", ['action' => 'approve'])->assertNotFound();
+        $this->assertDatabaseHas('site_photos', ['id' => $photo->id, 'approval_status' => 'pending']);
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.approved']);
+    }
+
+    private function batchPayload(): array
+    {
+        return [
+            'photos' => [$this->imageFile('first.png'), $this->imageFile('second.png')],
+            'photo_date' => '2026-10-20',
+            'time_category' => 'morning',
+        ];
+    }
+
+    private function assertFailedBatchPreservedExistingPhoto(SitePhoto $existing, FilesystemAdapter $disk): void
+    {
+        $this->assertDatabaseCount('site_photos', 1);
+        $this->assertDatabaseHas('site_photos', ['id' => $existing->id, 'storage_path' => $existing->storage_path]);
+        $this->assertSame([$existing->storage_path], $disk->allFiles());
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.batch_uploaded']);
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.uploaded']);
     }
 
     private function user(Company $company, string $role): User
