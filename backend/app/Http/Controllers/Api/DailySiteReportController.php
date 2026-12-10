@@ -12,6 +12,8 @@ use App\Http\Requests\Api\V1\UpdateDailySiteReportVisibilityRequest;
 use App\Http\Resources\Api\V1\DailySiteReportResource;
 use App\Models\DailySiteReport;
 use App\Models\Project;
+use App\Services\DailySiteReportActivityService;
+use App\Services\DailySiteReportMaterialService;
 use App\Support\Tenancy\TenantContext;
 use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -23,6 +25,13 @@ use Illuminate\Validation\ValidationException;
 
 class DailySiteReportController extends Controller
 {
+    private const DETAIL_FIELDS = ['temperature', 'safety_notes', 'visitor_notes'];
+
+    public function __construct(
+        private readonly DailySiteReportActivityService $activities,
+        private readonly DailySiteReportMaterialService $materials,
+    ) {}
+
     public function index(ListDailySiteReportsRequest $request, TenantContext $tenant, int $id): JsonResponse
     {
         $project = $this->project($request, $tenant, $id);
@@ -74,7 +83,24 @@ class DailySiteReportController extends Controller
         }
         $validated = $request->validated();
         $workers = Arr::pull($validated, 'workers', []);
-        $report = DB::transaction(function () use ($validated, $workers, $project, $tenant, $request): DailySiteReport {
+        $activities = Arr::pull($validated, 'activities');
+        $materials = Arr::pull($validated, 'materials');
+
+        return DB::transaction(function () use ($validated, $workers, $activities, $materials, $project, $tenant, $request): JsonResponse {
+            if ($materials !== null && ! DailySiteReportMaterialService::canAccess($request->user())) {
+                return $this->forbidden();
+            }
+            if ($activities !== null) {
+                // Acquire the S4 project lock before the new report takes its project FK lock.
+                $project = Project::query()->forCompany($tenant->companyId())->lockForUpdate()->find($project->id);
+                if (! $project || ! $request->user()->can('view', $project)) {
+                    return $this->notFound();
+                }
+                if (! $request->user()->can('create', [DailySiteReport::class, $project])) {
+                    return $this->forbidden();
+                }
+            }
+
             $report = new DailySiteReport($validated);
             $report->company_id = $tenant->companyId();
             $report->project_id = $project->id;
@@ -82,15 +108,21 @@ class DailySiteReportController extends Controller
             $report->status = 'draft';
             $report->is_client_visible = false;
             $report->total_workers_present = collect($workers)->sum('workers_present');
+            $detailChanges = $this->detailChanges($report);
             $this->saveWithDateValidation($report);
-            $this->replaceWorkers($report, $workers);
-            $this->log($request, $report, 'site_report.created', ['after' => $this->safeFields($report)]);
+            $changes = ['after' => $this->safeFields($report)] + $detailChanges;
+            if ($activities !== null) {
+                $changes['activities'] = $this->activities->replace($report, $request->user(), $activities);
+            }
+            $changes['workforce_hours_changed'] = $this->replaceWorkers($report, $workers);
+            if ($materials !== null) {
+                $changes['materials'] = $this->materials->replace($report, $materials);
+            }
+            $this->log($request, $report, 'site_report.created', $changes);
 
-            return $report;
-        });
-
-        return response()->json(['data' => new DailySiteReportResource($this->load($report)),
-            'message' => 'Daily site report created successfully.'], 201);
+            return response()->json(['data' => new DailySiteReportResource($this->load($request, $report, lockChildren: true), detail: true),
+                'message' => 'Daily site report created successfully.'], 201);
+        }, attempts: 3);
     }
 
     public function show(Request $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
@@ -100,7 +132,7 @@ class DailySiteReportController extends Controller
         }
         $report = $this->report($request, $tenant, $id, $reportId);
 
-        return $report ? response()->json(['data' => new DailySiteReportResource($this->load($report))]) : $this->notFound();
+        return $report ? response()->json(['data' => new DailySiteReportResource($this->load($request, $report), detail: true)]) : $this->notFound();
     }
 
     public function update(UpdateDailySiteReportRequest $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
@@ -112,21 +144,36 @@ class DailySiteReportController extends Controller
             $validated = $request->validated();
             $hasWorkers = array_key_exists('workers', $validated);
             $workers = Arr::pull($validated, 'workers', []);
-            $before = $report->only(array_keys($validated));
+            $activities = Arr::pull($validated, 'activities');
+            $materials = Arr::pull($validated, 'materials');
+            if ($materials !== null && ! DailySiteReportMaterialService::canAccess($request->user())) {
+                return $this->forbidden();
+            }
+            $auditFields = array_keys(Arr::except($validated, self::DETAIL_FIELDS));
+            $before = $report->only($auditFields);
             $report->fill($validated);
             if ($hasWorkers) {
                 $report->total_workers_present = collect($workers)->sum('workers_present');
             }
+            $detailChanges = $this->detailChanges($report);
             $this->saveWithDateValidation($report);
-            if ($hasWorkers) {
-                $this->replaceWorkers($report, $workers);
-            }
-            $this->log($request, $report, 'site_report.updated', [
-                'before' => $before, 'after' => $report->only(array_keys($validated)),
+            $changes = [
+                'before' => $before, 'after' => $report->only($auditFields),
                 'workforce_replaced' => $hasWorkers,
-            ]);
+                'workforce_hours_changed' => false,
+            ] + $detailChanges;
+            if ($activities !== null) {
+                $changes['activities'] = $this->activities->replace($report, $request->user(), $activities);
+            }
+            if ($hasWorkers) {
+                $changes['workforce_hours_changed'] = $this->replaceWorkers($report, $workers);
+            }
+            if ($materials !== null) {
+                $changes['materials'] = $this->materials->replace($report, $materials);
+            }
+            $this->log($request, $report, 'site_report.updated', $changes);
 
-            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)),
+            return response()->json(['data' => new DailySiteReportResource($this->load($request, $report, lockChildren: true), detail: true),
                 'message' => 'Daily site report updated successfully.']);
         });
     }
@@ -156,7 +203,7 @@ class DailySiteReportController extends Controller
             $report->save();
             $this->log($request, $report, 'site_report.submitted', ['before' => $before, 'after' => 'submitted']);
 
-            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)), 'message' => 'Daily site report submitted successfully.']);
+            return response()->json(['data' => new DailySiteReportResource($this->load($request, $report, lockChildren: true), detail: true), 'message' => 'Daily site report submitted successfully.']);
         });
     }
 
@@ -187,7 +234,7 @@ class DailySiteReportController extends Controller
                 'is_client_visible' => $report->is_client_visible,
             ]);
 
-            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)), 'message' => 'Daily site report reviewed successfully.']);
+            return response()->json(['data' => new DailySiteReportResource($this->load($request, $report, lockChildren: true), detail: true), 'message' => 'Daily site report reviewed successfully.']);
         });
     }
 
@@ -208,7 +255,7 @@ class DailySiteReportController extends Controller
             $report->save();
             $this->log($request, $report, 'site_report.visibility_changed', ['before' => $before, 'after' => $visible]);
 
-            return response()->json(['data' => new DailySiteReportResource($this->load($report, lockWorkers: true)), 'message' => 'Client visibility updated successfully.']);
+            return response()->json(['data' => new DailySiteReportResource($this->load($request, $report, lockChildren: true), detail: true), 'message' => 'Client visibility updated successfully.']);
         });
     }
 
@@ -278,24 +325,54 @@ class DailySiteReportController extends Controller
         }
     }
 
-    private function replaceWorkers(DailySiteReport $report, array $workers): void
+    private function replaceWorkers(DailySiteReport $report, array $workers): bool
     {
+        // Read after locking the report so a legacy replacement carries forward committed hours.
+        $previous = $report->workers()->lockForUpdate()->get()->pluck('hours', 'worker_type')
+            ->filter(fn ($hours) => $hours !== null)->sortKeys()->all();
+        $next = [];
         $report->workers()->delete();
         foreach ($workers as $worker) {
+            $trade = $worker['worker_type'];
+            if (! array_key_exists('hours', $worker)) {
+                $worker['hours'] = $previous[$trade] ?? null;
+            }
             $record = $report->workers()->make($worker);
             $record->company_id = $report->company_id;
             $record->save();
+            if ($record->hours !== null) {
+                $next[$trade] = $record->hours;
+            }
         }
+        ksort($next);
+
+        return $previous !== $next;
     }
 
-    private function load(DailySiteReport $report, bool $lockWorkers = false): DailySiteReport
+    private function detailChanges(DailySiteReport $report): array
     {
-        return $report->load([
-            'project:id,name,code',
+        $changes = [];
+        foreach (self::DETAIL_FIELDS as $field) {
+            $changes[$field.'_changed'] = $report->getOriginal($field) !== $report->getAttribute($field);
+        }
+
+        return $changes;
+    }
+
+    private function load(Request $request, DailySiteReport $report, bool $lockChildren = false): DailySiteReport
+    {
+        $relations = [
+            'project:id,company_id,name,code',
             'creator:id,name',
             // A locking read sees workers committed before the report lock was acquired.
-            'workers' => fn ($query) => $query->when($lockWorkers, fn ($query) => $query->lockForUpdate()),
-        ]);
+            'workers' => fn ($query) => $query->when($lockChildren, fn ($query) => $query->lockForUpdate()),
+            'activities' => fn ($query) => $query->when($lockChildren, fn ($query) => $query->lockForUpdate()),
+        ];
+        if (DailySiteReportMaterialService::canAccess($request->user())) {
+            $relations['materials'] = fn ($query) => $query->when($lockChildren, fn ($query) => $query->lockForUpdate());
+        }
+
+        return $report->load($relations);
     }
 
     private function safeFields(DailySiteReport $report): array
