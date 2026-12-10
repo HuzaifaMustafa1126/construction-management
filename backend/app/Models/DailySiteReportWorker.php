@@ -12,11 +12,11 @@ class DailySiteReportWorker extends Model
 
     public const TYPES = ['mason', 'helper', 'electrician', 'plumber', 'carpenter', 'painter', 'steel_fixer', 'operator', 'other'];
 
-    protected $fillable = ['worker_type', 'workers_present'];
+    protected $fillable = ['worker_type', 'workers_present', 'hours'];
 
     protected function casts(): array
     {
-        return ['workers_present' => 'integer'];
+        return ['workers_present' => 'integer', 'hours' => 'decimal:2'];
     }
 
     public function report(): BelongsTo

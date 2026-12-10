@@ -21,6 +21,7 @@ class DailySiteReport extends Model
     protected $fillable = [
         'report_date', 'title', 'work_completed', 'work_in_progress', 'issues', 'delays',
         'delay_reason', 'weather_conditions', 'general_notes', 'progress_percentage',
+        'temperature', 'safety_notes', 'visitor_notes',
     ];
 
     protected function casts(): array
@@ -29,6 +30,7 @@ class DailySiteReport extends Model
             'report_date' => 'date:Y-m-d', 'submitted_at' => 'datetime', 'reviewed_at' => 'datetime',
             'is_client_visible' => 'boolean', 'total_workers_present' => 'integer',
             'progress_percentage' => 'integer',
+            'temperature' => 'decimal:1',
         ];
     }
 
@@ -60,6 +62,16 @@ class DailySiteReport extends Model
     public function workers(): HasMany
     {
         return $this->hasMany(DailySiteReportWorker::class);
+    }
+
+    public function activities(): HasMany
+    {
+        return $this->hasMany(DailySiteReportActivity::class)->orderBy('id');
+    }
+
+    public function materials(): HasMany
+    {
+        return $this->hasMany(DailySiteReportMaterial::class)->orderBy('id');
     }
 
     public function sitePhotos(): HasMany
