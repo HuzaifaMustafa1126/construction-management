@@ -211,6 +211,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('/projects/{id}/daily-reports', [DailySiteReportController::class, 'index']);
                 Route::post('/projects/{id}/daily-reports', [DailySiteReportController::class, 'store']);
                 Route::get('/projects/{id}/daily-reports/{reportId}', [DailySiteReportController::class, 'show']);
+                Route::get('/projects/{id}/daily-reports/{reportId}/history', [DailySiteReportController::class, 'history']);
                 Route::match(['put', 'patch'], '/projects/{id}/daily-reports/{reportId}', [DailySiteReportController::class, 'update']);
                 Route::post('/projects/{id}/daily-reports/{reportId}/submit', [DailySiteReportController::class, 'submit']);
                 Route::post('/projects/{id}/daily-reports/{reportId}/review', [DailySiteReportController::class, 'review']);

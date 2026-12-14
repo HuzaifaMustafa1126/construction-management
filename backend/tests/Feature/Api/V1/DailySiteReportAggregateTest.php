@@ -8,6 +8,7 @@ use App\Models\DailySiteReportActivity;
 use App\Models\DailySiteReportMaterial;
 use App\Models\DailySiteReportWorker;
 use App\Models\Project;
+use App\Models\SitePhoto;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -201,17 +202,40 @@ class DailySiteReportAggregateTest extends TestCase
         $this->authenticate($this->admin);
         $data = $this->postJson($this->base, $this->payload)->assertCreated()->json('data');
         DB::table('daily_site_reports')->where('id', $data['id'])->update(['created_by' => $creator->id]);
+        $photo = $this->withinCompany($this->company, fn () => SitePhoto::forceCreate([
+            'company_id' => $this->company->id, 'project_id' => $this->project->id, 'daily_site_report_id' => $data['id'],
+            'uploaded_by' => $creator->id, 'photo_date' => '2026-12-14', 'time_category' => 'morning',
+            'original_filename' => 'fixture.png', 'stored_filename' => 'fixture.png', 'storage_disk' => 'local',
+            'storage_path' => 'fixture.png', 'mime_type' => 'image/png', 'file_size' => 1, 'approval_status' => 'pending',
+        ]));
+        $children = ['daily_site_report_workers', 'daily_site_report_activities', 'daily_site_report_materials', 'site_photos'];
+        $initialChildren = $this->tableState($children);
         $url = $this->base.'/'.$data['id'];
         $this->authenticate($unassigned);
         $this->getJson($url)->assertNotFound();
         $this->patchJson($url, ['title' => 'Unauthorized'])->assertNotFound();
         $this->authenticate($creator);
         $this->patchJson($url, ['temperature' => 25.5])->assertOk();
-        $this->postJson($url.'/submit')->assertOk()->assertJsonPath('data.total_man_hours', '156.00');
+        DB::table('daily_site_reports')->where('id', $data['id'])->update(['work_completed' => ' ']);
+        $before = $this->tableState([...$children, 'daily_site_reports', 'activity_log']);
+        $this->postJson($url.'/submit')->assertUnprocessable()->assertJsonValidationErrors(['work_completed', 'report']);
+        $this->assertSame($before, $this->tableState([...$children, 'daily_site_reports', 'activity_log']));
+        DB::table('daily_site_reports')->where('id', $data['id'])->update(['work_completed' => $data['work_completed']]);
+        $firstSubmission = $this->postJson($url.'/submit')->assertOk()->assertJsonPath('data.total_man_hours', '156.00')
+            ->assertJsonPath('data.submitted_by', $creator->id)->json('data');
         $this->patchJson($url, ['title' => 'Late edit'])->assertForbidden();
         $this->postJson($url.'/review', ['action' => 'approve'])->assertForbidden();
         $this->authenticate($this->admin);
-        $this->postJson($url.'/review', ['action' => 'request_changes', 'review_notes' => 'Revise'])->assertOk();
+        $review = $this->postJson($url.'/review', ['action' => 'request_changes', 'review_notes' => 'Revise'])->assertOk()
+            ->assertJsonPath('data.reviewed_by', $this->admin->id)->json('data');
+        $feedback = DB::table('activity_log')->where('event', 'site_report.changes_requested')->where('subject_id', $data['id'])->sole();
+        $this->authenticate($creator);
+        $this->patchJson($url, ['title' => 'Corrected report'])->assertOk()->assertJsonPath('data.id', $data['id'])
+            ->assertJsonPath('data.status', 'changes_required')->assertJsonPath('data.review_notes', 'Revise')
+            ->assertJsonPath('data.reviewed_by', $this->admin->id)->assertJsonPath('data.reviewed_at', $review['reviewed_at'])
+            ->assertJsonPath('data.submitted_by', $creator->id)->assertJsonPath('data.submitted_at', $firstSubmission['submitted_at']);
+        $this->assertSame($initialChildren, $this->tableState($children));
+        $this->authenticate($this->admin);
         DB::table('project_phases')->where('id', $data['activities'][0]['phase_id'])->update(['name' => 'New phase']);
         DB::table('tasks')->where('id', $data['activities'][0]['task_id'])->update(['title' => 'New task']);
         DB::table('materials')->where('id', $data['materials'][0]['material_id'])->update(['name' => 'New cement', 'is_active' => false, 'deleted_at' => now()]);
@@ -220,9 +244,27 @@ class DailySiteReportAggregateTest extends TestCase
             'materials' => [['material_id' => $data['materials'][0]['material_id'], 'quantity' => 4]],
         ])->assertOk()->assertJsonPath('data.activities.0.task_title_snapshot', 'Original task')
             ->assertJsonPath('data.activities.0.phase_name_snapshot', 'Original phase')->assertJsonPath('data.materials.0.material_name_snapshot', 'Cement');
-        $this->postJson($url.'/submit')->assertOk();
+        $this->travel(5)->minutes();
+        $correctedChildren = $this->tableState($children);
+        $resubmission = $this->postJson($url.'/submit')->assertOk()->assertJsonPath('data.id', $data['id'])
+            ->assertJsonPath('data.status', 'submitted')->assertJsonPath('data.submitted_by', $this->admin->id)
+            ->assertJsonPath('data.reviewed_by', null)->assertJsonPath('data.reviewed_at', null)
+            ->assertJsonPath('data.review_notes', null)->assertJsonPath('data.is_client_visible', false)
+            ->assertJsonPath('data.activities.0.id', $data['activities'][0]['id'])
+            ->assertJsonPath('data.workers.0.hours', '7.50')->json('data');
+        $this->assertNotSame($firstSubmission['submitted_at'], $resubmission['submitted_at']);
+        $this->assertSame(now()->format('Y-m-d H:i:s'), DB::table('daily_site_reports')->where('id', $data['id'])->value('submitted_at'));
+        $this->assertSame($correctedChildren, $this->tableState($children));
+        $this->assertDatabaseCount('daily_site_reports', 1);
+        $this->postJson($url.'/submit')->assertUnprocessable()->assertJsonValidationErrors('status');
+        $this->assertSame(2, DB::table('activity_log')->where('event', 'site_report.submitted')->where('subject_id', $data['id'])->count());
         $this->postJson($url.'/review', ['action' => 'approve', 'publish_to_clients' => true])->assertOk()
             ->assertJsonPath('data.activities.0.phase_name_snapshot', 'Original phase')->assertJsonPath('data.materials.0.unit_snapshot', 'bag');
+        $this->assertSame((array) $feedback, (array) DB::table('activity_log')->where('id', $feedback->id)->sole());
+        $this->assertSame('Revise', json_decode($feedback->properties, true, flags: JSON_THROW_ON_ERROR)['changes']['review_notes']);
+        $this->assertSame($this->admin->id, $feedback->causer_id);
+        $this->assertSame($data['id'], $feedback->subject_id);
+        $this->assertSame(DailySiteReport::class, $feedback->subject_type);
         $this->patchJson($url, ['title' => 'Approved edit'])->assertForbidden();
         $this->authenticate($client);
         $this->getJson($url)->assertOk()->assertJsonPath('data.temperature', '25.5')->assertJsonPath('data.workers.0.workers_present', 8)
@@ -238,6 +280,7 @@ class DailySiteReportAggregateTest extends TestCase
         $this->assertDatabaseHas('daily_site_report_workers', ['daily_site_report_id' => $data['id'], 'hours' => '7.50']);
         $this->assertDatabaseHas('daily_site_report_activities', ['daily_site_report_id' => $data['id'], 'task_title_snapshot' => 'Original task']);
         $this->assertDatabaseHas('daily_site_report_materials', ['daily_site_report_id' => $data['id'], 'unit_snapshot' => 'bag', 'quantity' => 4]);
+        $this->assertDatabaseHas('site_photos', ['id' => $photo->id, 'daily_site_report_id' => $data['id']]);
         $this->postJson($this->base, ['activities' => [], 'materials' => []] + $this->payload)->assertCreated();
     }
 

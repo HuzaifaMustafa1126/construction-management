@@ -397,6 +397,171 @@ class DailySiteReportsTest extends TestCase
         $this->assertSame(2, DB::table('activity_log')->where('event', 'site_report.approved')->count());
     }
 
+    public function test_create_date_conflicts_are_only_visible_to_authorized_creators(): void
+    {
+        $this->report($this->projectA, $this->supervisorA);
+        $before = $this->workflowState();
+        $this->postJson($this->collectionUrl(), $this->payload())->assertUnauthorized();
+
+        $viewer = $this->user($this->companyA, 'project_manager');
+        $this->attach($this->projectA, $viewer, 'member');
+        foreach ([[$this->otherSupervisorA, 404], [$this->adminB, 404], [$viewer, 403]] as [$actor, $status]) {
+            $this->app['auth']->forgetGuards();
+            $this->withToken($this->token($actor));
+            $responses = [];
+            foreach (['2026-10-19', '2026-10-20'] as $date) {
+                $responses[] = $this->postJson($this->collectionUrl(), $this->payload($date))->assertStatus($status)
+                    ->assertJsonMissingPath('errors.report_date')->json();
+            }
+            $this->assertSame($responses[0], $responses[1]);
+        }
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->supervisorA))->postJson($this->collectionUrl(), $this->payload())
+            ->assertUnprocessable()->assertJsonValidationErrors('report_date');
+        $this->assertSame($before, $this->workflowState());
+        $this->postJson($this->collectionUrl(), $this->payload('2026-10-20'))->assertCreated();
+    }
+
+    public function test_update_date_conflicts_follow_scope_and_edit_authorization(): void
+    {
+        $this->report($this->projectA, $this->supervisorA);
+        $edited = $this->report($this->projectA, $this->supervisorA, ['report_date' => '2026-10-20']);
+        $deleted = $this->report($this->projectA, $this->supervisorA, ['report_date' => '2026-10-21']);
+        $this->withinCompany($this->companyA, fn () => $deleted->delete());
+        $otherProject = $this->project($this->companyA, $this->adminA, 'A-002');
+        $this->attach($this->projectA, $this->otherSupervisorA, 'supervisor');
+        $url = $this->reportUrl($edited);
+        $before = $this->workflowState();
+        $conflict = ['report_date' => '2026-10-19'];
+
+        $this->withToken($this->token($this->otherSupervisorA))->patchJson($url, $conflict)
+            ->assertForbidden()->assertJsonMissingPath('errors.report_date');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->adminB))->patchJson($url, $conflict)
+            ->assertNotFound()->assertJsonMissingPath('errors.report_date');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->adminA));
+        $this->patchJson("/api/v1/projects/{$otherProject->id}/daily-reports/{$edited->id}", $conflict)
+            ->assertNotFound()->assertJsonMissingPath('errors.report_date');
+        $this->patchJson($this->reportUrl($deleted), $conflict)->assertNotFound()->assertJsonMissingPath('errors.report_date');
+        $this->patchJson($url, $conflict)->assertUnprocessable()->assertJsonValidationErrors('report_date');
+        $this->assertSame($before, $this->workflowState());
+
+        foreach (['submitted', 'approved'] as $status) {
+            $this->setReportState($edited, ['status' => $status]);
+            $before = $this->workflowState();
+            $this->patchJson($url, $conflict)->assertForbidden()->assertJsonMissingPath('errors.report_date');
+            $this->assertSame($before, $this->workflowState());
+        }
+
+        $this->setReportState($edited, ['status' => 'draft']);
+        $this->patchJson($url, ['report_date' => '2026-10-20'])->assertOk();
+        DB::enableQueryLog();
+        DB::flushQueryLog();
+        try {
+            $this->patchJson($url, ['title' => 'Date omitted'])->assertOk()->assertJsonPath('data.report_date', '2026-10-20');
+            $occupancyQueries = collect(DB::getQueryLog())->filter(fn ($query) => str_contains($query['query'], 'select exists')
+                && str_contains($query['query'], 'daily_site_reports'));
+            $this->assertCount(0, $occupancyQueries);
+        } finally {
+            DB::disableQueryLog();
+        }
+    }
+
+    public function test_submit_allows_no_workforce_or_optional_sections(): void
+    {
+        $id = $this->withToken($this->token($this->supervisorA))->postJson($this->collectionUrl(), [
+            'report_date' => '2026-10-19', 'title' => 'Rain delay',
+            'work_completed' => 'No construction activities took place due to heavy rainfall.', 'workers' => [],
+        ])->assertCreated()->json('data.id');
+
+        $this->postJson($this->collectionUrl()."/{$id}/submit")->assertOk()
+            ->assertJsonPath('data.status', 'submitted')->assertJsonPath('data.total_workers_present', 0)
+            ->assertJsonCount(0, 'data.workers')->assertJsonCount(0, 'data.activities')->assertJsonCount(0, 'data.materials');
+    }
+
+    public function test_submit_reports_only_invalid_persisted_fields_without_writes(): void
+    {
+        $report = $this->report($this->projectA, $this->supervisorA, [
+            'status' => 'changes_required', 'review_notes' => 'Original feedback', 'reviewed_by' => $this->reviewerA->id,
+        ]);
+        $this->addWorker($report, 'mason', 2);
+        $url = $this->reportUrl($report).'/submit';
+        $this->withToken($this->token($this->supervisorA));
+        $valid = ['title' => 'Original', 'work_completed' => 'Original work', 'report_date' => '2026-10-19'];
+
+        foreach ([
+            [['title' => ''], ['title', 'report']],
+            [['work_completed' => ''], ['work_completed', 'report']],
+            [['title' => '', 'work_completed' => " \t "], ['title', 'work_completed', 'report']],
+            [['title' => str_repeat('x', 256), 'work_completed' => str_repeat('x', 10001)], ['title', 'work_completed', 'report']],
+            [['report_date' => 'invalid-date'], ['report_date']],
+        ] as [$invalid, $keys]) {
+            DB::table('daily_site_reports')->where('id', $report->id)->update($invalid + $valid);
+            $before = $this->workflowState();
+            $errors = $this->postJson($url, $valid)->assertUnprocessable()
+                ->assertJsonPath('message', 'The report is incomplete.')->assertJsonValidationErrors($keys)->json('errors');
+            $this->assertEqualsCanonicalizing($keys, array_keys($errors));
+            if (in_array('report', $keys, true)) {
+                $this->assertSame(['A title and completed-work summary are required before submission.'], $errors['report']);
+            }
+            $this->assertSame($before, $this->workflowState());
+        }
+
+        DB::table('daily_site_reports')->where('id', $report->id)->update(['status' => 'submitted', 'title' => '']);
+        $this->postJson($url)->assertUnprocessable()->assertJsonValidationErrors('status')->assertJsonMissingPath('errors.title');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->otherSupervisorA))->postJson($url)->assertNotFound()->assertJsonMissingPath('errors.title');
+    }
+
+    public function test_review_feedback_boundaries_and_publication_fields_are_preserved(): void
+    {
+        $report = $this->report($this->projectA, $this->supervisorA, ['status' => 'submitted']);
+        $this->addWorker($report, 'mason', 2);
+        $url = $this->reportUrl($report).'/review';
+        $this->withToken($this->token($this->reviewerA));
+        $before = $this->workflowState();
+        foreach ([
+            [[], 'review_notes'],
+            [['review_notes' => null], 'review_notes'],
+            [['review_notes' => ''], 'review_notes'],
+            [['review_notes' => " \t "], 'review_notes'],
+            [['review_notes' => str_repeat('x', 5001)], 'review_notes'],
+            [['action' => 'invalid', 'review_notes' => 'Feedback', 'publish_to_clients' => true], 'action'],
+            [['review_notes' => 'Feedback', 'publish_to_clients' => true], 'publish_to_clients'],
+            [['review_notes' => 'Feedback', 'publish_to_clients' => false], 'publish_to_clients'],
+        ] as [$payload, $error]) {
+            $this->postJson($url, $payload + ['action' => 'request_changes'])
+                ->assertUnprocessable()->assertJsonValidationErrors($error);
+            $this->assertSame($before, $this->workflowState());
+        }
+
+        $notes = str_repeat('x', 5000);
+        $this->postJson($url, ['action' => 'request_changes', 'review_notes' => $notes])
+            ->assertOk()->assertJsonPath('data.review_notes', $notes)->assertJsonPath('data.is_client_visible', false);
+
+        $approval = $this->report($this->projectA, $this->supervisorA, ['report_date' => '2026-10-20', 'status' => 'submitted']);
+        $this->postJson($this->reportUrl($approval).'/review', ['action' => 'approve', 'review_notes' => '  Optional feedback  '])
+            ->assertOk()->assertJsonPath('data.review_notes', 'Optional feedback');
+    }
+
+    public function test_visibility_false_is_allowed_before_approval_and_same_value_is_audited(): void
+    {
+        $report = $this->report($this->projectA, $this->supervisorA, ['status' => 'submitted']);
+        $this->withToken($this->token($this->adminA))->patchJson($this->reportUrl($report).'/visibility', ['is_client_visible' => false])
+            ->assertOk()->assertJsonPath('data.status', 'submitted')->assertJsonPath('data.is_client_visible', false);
+        $this->assertSame(['before' => false, 'after' => false], Activity::query()->where('event', 'site_report.visibility_changed')->sole()->properties['changes']);
+    }
+
+    private function workflowState(): array
+    {
+        return array_map(fn ($table) => DB::table($table)->orderBy('id')->get()->toJson(), [
+            'daily_site_reports', 'daily_site_report_workers', 'daily_site_report_activities',
+            'daily_site_report_materials', 'site_photos', 'activity_log',
+        ]);
+    }
+
     private function user(Company $company, string $role): User
     {
         $user = User::factory()->for($company)->create(['status' => 'Active']);

@@ -9,18 +9,23 @@ use App\Http\Requests\Api\V1\StoreDailySiteReportRequest;
 use App\Http\Requests\Api\V1\SubmitDailySiteReportRequest;
 use App\Http\Requests\Api\V1\UpdateDailySiteReportRequest;
 use App\Http\Requests\Api\V1\UpdateDailySiteReportVisibilityRequest;
+use App\Http\Resources\Api\V1\DailySiteReportHistoryResource;
 use App\Http\Resources\Api\V1\DailySiteReportResource;
 use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Services\DailySiteReportActivityService;
+use App\Services\DailySiteReportHistoryService;
 use App\Services\DailySiteReportMaterialService;
 use App\Support\Tenancy\TenantContext;
 use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 class DailySiteReportController extends Controller
@@ -101,6 +106,7 @@ class DailySiteReportController extends Controller
                 }
             }
 
+            $this->ensureAvailableDate($project->id, $tenant->companyId(), $validated['report_date']);
             $report = new DailySiteReport($validated);
             $report->company_id = $tenant->companyId();
             $report->project_id = $project->id;
@@ -135,6 +141,26 @@ class DailySiteReportController extends Controller
         return $report ? response()->json(['data' => new DailySiteReportResource($this->load($request, $report), detail: true)]) : $this->notFound();
     }
 
+    public function history(Request $request, TenantContext $tenant, int $id, int $reportId, DailySiteReportHistoryService $history): AnonymousResourceCollection|JsonResponse
+    {
+        $user = $request->user();
+        if ($user->hasRole('client') || ! $user->can('daily_reports.view')) {
+            return $this->forbidden();
+        }
+
+        $report = $this->report($request, $tenant, $id, $reportId);
+        if (! $report) {
+            return $this->notFound();
+        }
+
+        $validated = $request->validate([
+            'page' => ['sometimes', 'required', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'required', 'integer', 'between:1,100'],
+        ]);
+
+        return DailySiteReportHistoryResource::collection($history->paginate($report, (int) ($validated['per_page'] ?? 20)));
+    }
+
     public function update(UpdateDailySiteReportRequest $request, TenantContext $tenant, int $id, int $reportId): JsonResponse
     {
         return $this->mutateReport($request, $tenant, $id, $reportId, function (DailySiteReport $report) use ($request): JsonResponse {
@@ -148,6 +174,9 @@ class DailySiteReportController extends Controller
             $materials = Arr::pull($validated, 'materials');
             if ($materials !== null && ! DailySiteReportMaterialService::canAccess($request->user())) {
                 return $this->forbidden();
+            }
+            if (array_key_exists('report_date', $validated)) {
+                $this->ensureAvailableDate($report->project_id, $report->company_id, $validated['report_date'], $report->id);
             }
             $auditFields = array_keys(Arr::except($validated, self::DETAIL_FIELDS));
             $before = $report->only($auditFields);
@@ -187,10 +216,17 @@ class DailySiteReportController extends Controller
             if (! in_array($report->status, ['draft', 'changes_required'], true)) {
                 return $this->transitionError();
             }
-            if (blank($report->title) || blank($report->work_completed)) {
-                return response()->json(['message' => 'The report is incomplete.', 'errors' => [
-                    'report' => ['A title and completed-work summary are required before submission.'],
-                ]], 422);
+            $errors = Validator::make($report->getRawOriginal(), [
+                'report_date' => ['required', 'date'],
+                'title' => ['required', 'string', 'max:255'],
+                'work_completed' => ['required', 'string', 'max:10000'],
+            ])->errors()->toArray();
+            if ($errors !== []) {
+                if (isset($errors['title']) || isset($errors['work_completed'])) {
+                    $errors['report'] = ['A title and completed-work summary are required before submission.'];
+                }
+
+                return response()->json(['message' => 'The report is incomplete.', 'errors' => $errors], 422);
             }
             $before = $report->status;
             $report->status = 'submitted';
@@ -301,6 +337,18 @@ class DailySiteReportController extends Controller
         }, attempts: 3);
     }
 
+    private function ensureAvailableDate(int $projectId, int $companyId, string $date, ?int $except = null): void
+    {
+        $occupied = DailySiteReport::query()->forCompany($companyId)->where('project_id', $projectId)
+            ->whereDate('report_date', Date::parse($date)->toDateString())
+            ->when($except !== null, fn ($query) => $query->whereKeyNot($except))
+            ->exists();
+
+        if ($occupied) {
+            $this->duplicateDate();
+        }
+    }
+
     private function saveWithDateValidation(DailySiteReport $report): void
     {
         try {
@@ -319,10 +367,15 @@ class DailySiteReportController extends Controller
                 throw $exception;
             }
 
-            throw ValidationException::withMessages([
-                'report_date' => ['An active daily report already exists for this project and date.'],
-            ]);
+            $this->duplicateDate();
         }
+    }
+
+    private function duplicateDate(): never
+    {
+        throw ValidationException::withMessages([
+            'report_date' => ['An active daily report already exists for this project and date.'],
+        ]);
     }
 
     private function replaceWorkers(DailySiteReport $report, array $workers): bool
