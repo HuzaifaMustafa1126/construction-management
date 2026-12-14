@@ -1,0 +1,74 @@
+<?php
+
+use Illuminate\Contracts\Console\Kernel;
+use Spatie\Activitylog\Models\Activity;
+
+function bootstrapMariaDb(string $directory): array
+{
+    $schema = 'construction_management_s5_testing';
+    if (getenv('S5_MARIADB_OPT_IN') !== '1' || getenv('APP_ENV') !== 'testing'
+        || getenv('DB_DATABASE') !== $schema || getenv('DB_CONNECTION') !== 'mysql'
+        || getenv('DB_HOST') !== '127.0.0.1' || getenv('DB_PORT') !== '3306'
+        || getenv('DB_URL') || getenv('DB_SOCKET') || ! getenv('DB_USERNAME')) {
+        throw new RuntimeException('Explicit opt-in and isolated loopback configuration are required.');
+    }
+
+    $temp = realpath(sys_get_temp_dir());
+    $actualDirectory = realpath($directory);
+    if ($temp === false || $actualDirectory === false
+        || dirname($actualDirectory) !== $temp || ! preg_match('/^s5-mariadb-[a-f0-9]{24}$/D', basename($actualDirectory))) {
+        throw new RuntimeException('The worker directory must be an isolated temporary directory.');
+    }
+
+    foreach ([
+        'LARAVEL_STORAGE_PATH' => $actualDirectory.'/storage',
+        'CACHE_STORE' => 'array',
+        'SESSION_DRIVER' => 'array',
+        'QUEUE_CONNECTION' => 'sync',
+        'MAIL_MAILER' => 'array',
+        'FILESYSTEM_DISK' => 'local',
+        'APP_DEBUG' => 'false',
+        'LOG_CHANNEL' => 'single',
+        'APP_KEY' => 'base64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
+    ] as $key => $value) {
+        putenv($key.'='.$value);
+        $_ENV[$key] = $_SERVER[$key] = $value;
+    }
+
+    require_once 'vendor/autoload.php';
+    $app = require 'bootstrap/app.php';
+    $app->useEnvironmentPath($actualDirectory);
+    if ($app->configurationIsCached()) {
+        throw new RuntimeException('Cached Laravel configuration is unsupported.');
+    }
+    $app->make(Kernel::class)->bootstrap();
+    $db = $app['db']->connection();
+    if (! $app->environment('testing') || $db->getDriverName() !== 'mysql'
+        || $db->getDatabaseName() !== $schema || $db->getConfig('host') !== '127.0.0.1'
+        || (int) $db->getConfig('port') !== 3306 || $db->getConfig('url') || $db->getConfig('unix_socket')
+        || $db->getConfig('read') || $db->getConfig('write') || (new Activity)->getConnection() !== $db
+        || config('filesystems.default') !== 'local'
+        || config('filesystems.disks.local.root') !== storage_path('app/private')
+        || config('filesystems.disks.public.root') !== storage_path('app/public')
+        || ! str_starts_with(storage_path(), $actualDirectory.'/')) {
+        throw new RuntimeException('Resolved Laravel configuration failed isolation.');
+    }
+
+    $server = $db->selectOne('SELECT DATABASE() AS db, VERSION() AS version, CONNECTION_ID() AS cid, @@datadir AS datadir');
+    $expectedData = realpath((string) getenv('S5_XAMPP_DATA_DIR'));
+    $resolvedData = realpath($server->datadir);
+    if ($server->db !== $schema || ! str_contains($server->version, 'MariaDB') || ! $expectedData || ! $resolvedData
+        || ! preg_match('~/xampp/mysql/data$~i', str_replace('\\', '/', $expectedData))
+        || strcasecmp($resolvedData, $expectedData) !== 0) {
+        throw new RuntimeException('Resolved server is not the authorized local XAMPP MariaDB instance.');
+    }
+    $actual = $db->table('migrations')->orderBy('migration')->pluck('migration')->all();
+    $expected = array_map(fn ($path) => basename($path, '.php'), glob('database/migrations/*.php'));
+    sort($expected);
+    $engines = $db->select("SELECT DISTINCT ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'");
+    if (count($expected) !== 49 || $actual !== $expected || array_column($engines, 'engine') !== ['InnoDB']) {
+        throw new RuntimeException('Expected the complete 49-migration InnoDB testing schema.');
+    }
+
+    return [$app, $db, $server];
+}
