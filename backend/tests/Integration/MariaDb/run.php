@@ -39,7 +39,7 @@ try {
     echo "START $mode {$server->db} {$server->version} migrations=49", PHP_EOL;
     require __DIR__.'/Fixtures.php';
     require __DIR__.'/Scenarios/'.$groups[$mode];
-    $expectedCases = ['workflow' => 27, 'activities' => 9, 'materials' => 13, 'workforce' => 8, 'aggregate' => 13];
+    $expectedCases = ['workflow' => 36, 'activities' => 9, 'materials' => 13, 'workforce' => 8, 'aggregate' => 13];
     check(count(array_unique($verifiedCases)) === $expectedCases[$mode] && count($verifiedCases) === $expectedCases[$mode],
         'Unexpected number of distinct verified scenarios.');
     echo "PASS group $mode contention_cases=".count($verifiedCases).' assertions='.$assertions.PHP_EOL;

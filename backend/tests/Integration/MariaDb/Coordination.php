@@ -58,10 +58,18 @@ function runWorker($app, $db, $server, $prefix, $side): void
             $report->project_id = 99999999;
         });
     }
-    if (($job['fault'] ?? null) === 'audit') {
-        Activity::created(function ($event) {
-            if ($event->event === 'site_report.updated') {
-                throw new RuntimeException('Injected aggregate audit failure.');
+    $auditEvent = match ($job['fault'] ?? null) {
+        'audit' => 'site_report.updated',
+        'photo-resubmission-audit' => 'site_photo.resubmitted',
+        default => null,
+    };
+    $auditFaultId = null;
+    if ($auditEvent !== null) {
+        Activity::created(function (Activity $event) use ($auditEvent, &$auditFaultId) {
+            if ($event->event === $auditEvent) {
+                $auditFaultId = $event->getKey();
+
+                throw new RuntimeException('Injected activity audit failure.');
             }
         });
     }
@@ -89,7 +97,11 @@ function runWorker($app, $db, $server, $prefix, $side): void
         $safe = ['message' => 'Server error'];
     }
     $resultPath = $prefix.$side.'.result';
-    file_put_contents($resultPath.'.tmp', json_encode(['status' => $response->getStatusCode(), 'body' => $safe, 'cid' => $server->cid], JSON_THROW_ON_ERROR));
+    $result = ['status' => $response->getStatusCode(), 'body' => $safe, 'cid' => $server->cid];
+    if (($job['fault'] ?? null) === 'photo-resubmission-audit') {
+        $result['attempted_audit_id'] = $auditFaultId;
+    }
+    file_put_contents($resultPath.'.tmp', json_encode($result, JSON_THROW_ON_ERROR));
     rename($resultPath.'.tmp', $resultPath);
     $kernel->terminate($req, $response);
 }
@@ -174,7 +186,7 @@ function expect($result, $statuses, $key = null)
         check(isset(end($result)['body']['errors'][$key]), "missing error $key");
     }
 }
-function emit(string $name, array $result, array $events): void
+function emit(string $name, array $result, array $events, array $details = []): void
 {
     global $verifiedCases;
     if (count($result) !== 2) {
@@ -187,5 +199,5 @@ function emit(string $name, array $result, array $events): void
         'http' => array_column($result, 'status'),
         'events' => $events,
         'lock_wait_verified' => true,
-    ], JSON_THROW_ON_ERROR).PHP_EOL;
+    ] + $details, JSON_THROW_ON_ERROR).PHP_EOL;
 }

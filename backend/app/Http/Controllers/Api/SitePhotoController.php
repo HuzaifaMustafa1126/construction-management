@@ -23,7 +23,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
+use stdClass;
 use Throwable;
 
 class SitePhotoController extends Controller
@@ -196,6 +198,41 @@ class SitePhotoController extends Controller
             $this->log($request, $photo, $event, ['action' => $v['action'], 'review_notes' => $photo->review_notes]);
 
             return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Site photo reviewed successfully.']);
+        });
+    }
+
+    public function resubmit(Request $request, TenantContext $tenant, int $id, int $photoId): JsonResponse
+    {
+        return $this->mutatePhoto($request, $tenant, $id, $photoId, function (SitePhoto $photo) use ($request): JsonResponse {
+            if (! $request->user()->can('photos.update') || ! $request->user()->can('resubmit', $photo)) {
+                return $this->forbidden();
+            }
+
+            $hasBodyFields = $request->request->count() > 0;
+            if ($request->isJson()) {
+                // Laravel normalizes JSON into an input bag, which loses the distinction between {} and [].
+                $body = json_decode($request->getContent());
+                $hasBodyFields = json_last_error() === JSON_ERROR_NONE && (! $body instanceof stdClass || get_object_vars($body) !== []);
+            }
+            if ($hasBodyFields || $request->allFiles() !== []) {
+                throw ValidationException::withMessages(['payload' => 'Photo resubmission does not accept fields or files.']);
+            }
+            if ($photo->approval_status !== 'rejected') {
+                throw ValidationException::withMessages(['approval_status' => 'Only rejected photos can be resubmitted.']);
+            }
+
+            $auditFields = ['approval_status', 'is_client_visible'];
+            $before = $photo->only($auditFields);
+            $photo->forceFill([
+                'approval_status' => 'pending',
+                'reviewed_by' => null,
+                'reviewed_at' => null,
+                'review_notes' => null,
+                'is_client_visible' => false,
+            ])->save();
+            $this->log($request, $photo, 'site_photo.resubmitted', ['before' => $before, 'after' => $photo->only($auditFields)]);
+
+            return response()->json(['data' => new SitePhotoResource($this->load($photo)), 'message' => 'Photo resubmitted successfully.']);
         });
     }
 

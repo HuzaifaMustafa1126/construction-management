@@ -67,13 +67,13 @@ function fixtureReport($status = 'draft', $creator = null)
 
     return $r->id;
 }
-function photo()
+function photo(array $attributes = [], string $bytes = 'disposable original')
 {
     global $tenant,$company,$project,$owner;
     $name = bin2hex(random_bytes(8)).'.png';
     $path = "companies/{$company->id}/projects/{$project->id}/site-photos/$name";
-    Storage::disk('local')->put($path, 'disposable original');
-    $p = $tenant->run($company, fn () => SitePhoto::forceCreate(['company_id' => $company->id, 'project_id' => $project->id, 'uploaded_by' => $owner->id, 'photo_date' => '2026-01-01', 'time_category' => 'morning', 'original_filename' => $name, 'stored_filename' => $name, 'storage_disk' => 'local', 'storage_path' => $path, 'mime_type' => 'image/png', 'file_size' => 19, 'caption' => 'Initial', 'approval_status' => 'pending', 'is_client_visible' => false]));
+    Storage::disk('local')->put($path, $bytes);
+    $p = $tenant->run($company, fn () => SitePhoto::forceCreate(array_replace(['company_id' => $company->id, 'project_id' => $project->id, 'uploaded_by' => $owner->id, 'photo_date' => '2026-01-01', 'time_category' => 'morning', 'original_filename' => $name, 'stored_filename' => $name, 'storage_disk' => 'local', 'storage_path' => $path, 'mime_type' => 'image/png', 'file_size' => strlen($bytes), 'caption' => 'Initial', 'approval_status' => 'pending', 'is_client_visible' => false], $attributes)));
 
     return $p->id;
 }
@@ -210,6 +210,125 @@ foreach ($photoCases as [$name,$a,$b,$status,$error,$state,$visible,$events]) {
         check((int) $final['reviewed_by'] === $winner[0]->id && $final['review_notes'] === $winner[3]['review_notes'] && $final['reviewed_at'] !== null, "$name review metadata");
     }
     emit($name, $res, $actual);
+}
+$publishedReport = fixtureReport('approved');
+DB::table('daily_site_reports')->where('id', $publishedReport)->update(['is_client_visible' => true]);
+$reportBefore = row('daily_site_reports', $publishedReport);
+$png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', true);
+$resubmit = [$owner, 'POST', '/resubmit', []];
+$adminResubmit = [$admin, 'POST', '/resubmit', []];
+$photoEdit = [$owner, 'PATCH', '', ['caption' => 'Corrected caption', 'description' => 'Corrected description']];
+$photoDelete = [$admin, 'DELETE', '', []];
+$photoApprove = [$admin, 'POST', '/review', $approve];
+$photoPublish = [$admin, 'PATCH', '/visibility', $pub];
+$resubmissionCases = [
+    ['c01-competing-resubmissions', $resubmit, $adminResubmit, [200, 422], ['resubmitted'], ['B', 'approval_status']],
+    ['c02-edit-before-resubmit', $photoEdit, $resubmit, [200, 200], ['updated', 'resubmitted']],
+    ['c03-resubmit-before-edit', $resubmit, $photoEdit, [200, 200], ['resubmitted', 'updated']],
+    ['c04-delete-before-resubmit', $photoDelete, $resubmit, [200, 404], ['deleted']],
+    ['c05-resubmit-before-delete', $resubmit, $photoDelete, [200, 200], ['resubmitted', 'deleted']],
+    ['c06-resubmit-before-approve', $resubmit, $photoApprove, [200, 200], ['resubmitted', 'approved']],
+    ['c07-resubmit-before-publish', $resubmit, $photoPublish, [200, 422], ['resubmitted'], ['B', 'is_client_visible']],
+    ['c08-publish-before-resubmit', $photoPublish, $resubmit, [422, 200], ['resubmitted'], ['A', 'is_client_visible']],
+    ['c09-audit-rollback-before-resubmit', $resubmit, $adminResubmit, [500, 200], ['resubmitted']],
+];
+$photoAudit = fn (int $id) => DB::table('activity_log')->where('subject_type', SitePhoto::class)->where('subject_id', $id)->orderBy('id');
+$reviewFields = ['reviewed_by', 'reviewed_at', 'review_notes'];
+foreach ($resubmissionCases as $case) {
+    [$name, $first, $second, $statuses, $events] = $case;
+    $id = photo(['daily_site_report_id' => $publishedReport, 'original_filename' => 'site-original.png', 'description' => 'Initial description'], $png);
+    $url = "$photoBase/$id";
+    $request = fn (array $action) => job($action[0], $action[1], $url.$action[2], $action[3], 'site_photos');
+    expect(runPair($name.'-reject', $request([$reviewer, 'POST', '/review', $rejectP])), [200]);
+    $initial = row('site_photos', $id);
+    $originalRejection = (array) $photoAudit($id)->sole();
+    $disk = Storage::disk('local');
+    $originalBytes = $disk->get($initial['storage_path']);
+    $filesBefore = $disk->allFiles();
+    check($initial['approval_status'] === 'rejected' && ! (bool) $initial['is_client_visible']
+        && (int) $initial['reviewed_by'] === $reviewer->id && $initial['reviewed_at'] !== null
+        && $initial['review_notes'] === $rejectP['review_notes'], "$name initial review metadata");
+    check($originalRejection['event'] === 'site_photo.rejected' && (int) $originalRejection['causer_id'] === $reviewer->id
+        && json_decode($originalRejection['properties'], true)['changes']['review_notes'] === $rejectP['review_notes'], "$name original rejection audit");
+    check($originalBytes === $png && (int) $initial['file_size'] === strlen($png), "$name original fixture bytes");
+
+    $firstJob = $request($first);
+    $faults = $statuses[0] === 500;
+    if ($faults) {
+        $firstJob['fault'] = 'photo-resubmission-audit';
+    }
+    $responses = runPair($name, $firstJob, $request($second));
+    expect($responses, $statuses);
+    if (isset($case[5])) {
+        [$side, $field] = $case[5];
+        check(isset($responses[$side === 'A' ? 0 : 1]['body']['errors'][$field]), "$name missing expected $field validation error");
+    }
+
+    $final = row('site_photos', $id);
+    $audit = $photoAudit($id)->get()->map(fn ($entry) => (array) $entry)->all();
+    $expectedEvents = array_map(fn ($event) => "site_photo.$event", $events);
+    check(array_column($audit, 'event') === ['site_photo.rejected', ...$expectedEvents] && $audit[0] === $originalRejection, "$name exact audit history");
+    $state = match (true) {
+        in_array('approved', $events, true) => 'approved',
+        in_array('resubmitted', $events, true) => 'pending',
+        default => 'rejected',
+    };
+    $deleted = in_array('deleted', $events, true);
+    check($final['approval_status'] === $state && ! (bool) $final['is_client_visible'] && ($final['deleted_at'] !== null) === $deleted, "$name final state");
+
+    $expectedContent = in_array('updated', $events, true) ? array_replace($initial, $photoEdit[3]) : $initial;
+    $mutable = [...$reviewFields, 'approval_status', 'is_client_visible', 'updated_at', 'deleted_at'];
+    check(Arr::except($final, $mutable) === Arr::except($expectedContent, $mutable), "$name identity, metadata, links and file fields");
+    check($disk->get($initial['storage_path']) === $originalBytes && $disk->allFiles() === $filesBefore, "$name original bytes and storage file inventory");
+    check(row('daily_site_reports', $publishedReport) === $reportBefore, "$name published parent unchanged");
+    $expectedReview = match ($state) {
+        'pending' => array_fill_keys($reviewFields, null),
+        'rejected' => Arr::only($initial, $reviewFields),
+        'approved' => ['reviewed_by' => $admin->id, 'reviewed_at' => $final['reviewed_at'], 'review_notes' => $approve['review_notes']],
+    };
+    check(Arr::only($final, $reviewFields) === $expectedReview
+        && ($state !== 'approved' || ($final['reviewed_at'] !== null && $final['reviewed_at'] >= $initial['reviewed_at'])), "$name persisted review metadata");
+
+    foreach ($responses as $index => $response) {
+        $action = [$first, $second][$index];
+        if ($response['status'] !== 200 || $action[1] === 'DELETE') {
+            continue;
+        }
+        $data = $response['body']['data'];
+        check($data['id'] === $id && $data['daily_site_report_id'] === $publishedReport && $data['is_client_visible'] === false, "$name response photo and visibility");
+        if ($action[2] === '/resubmit' || ($index === 1 && $action === $photoEdit)) {
+            check($data['approval_status'] === 'pending'
+                && Arr::only($data, $reviewFields) === array_fill_keys($reviewFields, null), "$name response review reset");
+        }
+        if ($index === 1 && in_array('updated', $events, true)) {
+            check(Arr::only($data, array_keys($photoEdit[3])) === $photoEdit[3], "$name current response metadata");
+        }
+        if ($action === $photoApprove) {
+            check($data['approval_status'] === 'approved' && $data['reviewed_by'] === $admin->id
+                && $data['review_notes'] === $approve['review_notes'] && $data['reviewed_at'] !== null, "$name current approval response");
+        }
+    }
+
+    if (in_array('resubmitted', $events, true)) {
+        $transition = $audit[1 + array_search('resubmitted', $events, true)];
+        $winner = $statuses[0] === 200 && $first[2] === '/resubmit' ? $first[0] : $second[0];
+        check($transition['log_name'] === 'site_photos' && $transition['causer_type'] === User::class
+            && (int) $transition['causer_id'] === $winner->id && json_decode($transition['properties'], true) === [
+                'company_id' => $company->id, 'project_id' => $project->id, 'photo_id' => $id,
+                'changes' => [
+                    'before' => ['approval_status' => 'rejected', 'is_client_visible' => false],
+                    'after' => ['approval_status' => 'pending', 'is_client_visible' => false],
+                ],
+            ], "$name committed transition and actor");
+    }
+    if ($faults) {
+        $attemptedAuditId = $responses[0]['attempted_audit_id'];
+        check($attemptedAuditId !== null && ! DB::table('activity_log')->where('id', $attemptedAuditId)->exists(), "$name inserted audit event rolled back");
+    }
+    emit($name, $responses, $expectedEvents, [
+        'final_state' => $state, 'deleted' => $deleted, 'client_visible' => false,
+        'original_rejection_retained' => true, 'original_bytes_and_file_inventory_preserved' => true,
+    ]);
 }
 $id = fixtureReport('submitted');
 $url = "$reportBase/$id";

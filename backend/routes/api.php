@@ -225,6 +225,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('/projects/{id}/photos/{photoId}/file', [SitePhotoController::class, 'file']);
                 Route::match(['put', 'patch'], '/projects/{id}/photos/{photoId}', [SitePhotoController::class, 'update']);
                 Route::post('/projects/{id}/photos/{photoId}/review', [SitePhotoController::class, 'review']);
+                Route::post('/projects/{id}/photos/{photoId}/resubmit', [SitePhotoController::class, 'resubmit']);
                 Route::patch('/projects/{id}/photos/{photoId}/visibility', [SitePhotoController::class, 'visibility']);
                 Route::delete('/projects/{id}/photos/{photoId}', [SitePhotoController::class, 'destroy']);
                 Route::get('/permissions', [PermissionController::class, 'index']);

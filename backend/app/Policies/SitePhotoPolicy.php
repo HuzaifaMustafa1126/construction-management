@@ -35,6 +35,14 @@ class SitePhotoPolicy
         );
     }
 
+    public function resubmit(User $user, SitePhoto $photo): bool
+    {
+        return ! $user->hasRole('client')
+            && (int) $user->company_id === (int) $photo->company_id
+            && $this->projectAccess($user, $photo->project)
+            && ($user->hasRole('company_admin') || (int) $photo->uploaded_by === (int) $user->id);
+    }
+
     public function review(User $user, SitePhoto $photo): bool
     {
         return $this->projectAccess($user, $photo->project) && $user->hasRole('company_admin');

@@ -1,6 +1,6 @@
 # Daily report MariaDB regression suite
 
-The CLI suite replays report and photo HTTP requests through the Laravel kernel with independent PHP workers. It covers 27 workflow and photo, 9 activity, 13 material, 8 workforce, and 13 aggregate contention cases. It is outside the default PHPUnit test suites.
+The CLI suite replays report and photo HTTP requests through the Laravel kernel with independent PHP workers. It covers 36 workflow and photo, 9 activity, 13 material, 8 workforce, and 13 aggregate contention cases (79 total). It is outside the default PHPUnit test suites.
 
 ## Local execution
 
@@ -25,6 +25,8 @@ Replace `all` with `workflow`, `activities`, `materials`, `workforce`, or `aggre
 ## Coordination and results
 
 Each worker verifies the same database and server before handling a request. Worker A pauses after the intended lock is acquired. Worker B reaches a separate connection and attempts its operation. The coordinator proves the wait in `INNODB_LOCK_WAITS` before releasing A. The two date-race cases also synchronize immediately before the final writes, after both requests pass Form Request validation. Per-stage waits time out, and only processes started by the current coordinator are terminated.
+
+The workflow group includes nine rejected-photo resubmission cases. They cover a duplicate submission, both edit and delete orderings, approval after resubmission, both publication-attempt orderings, and an audit failure before a competing valid resubmission. Each case checks the original rejection event, stored bytes, file inventory, and parent report. The worker's `photo-resubmission-audit` fault throws after inserting the attempted audit event so the scenario can verify that the failed event was rolled back.
 
 Output contains scenario names, HTTP codes, connection IDs, event names, and group assertion counts. The runner returns a nonzero status if a group fails. Diagnostic files and fixture photo files remain in the operating system temporary directory, outside Git. Worker request files containing test-only tokens are removed after the worker run. Fixture rows are retained under random `S546-` tenants. Successful groups revoke their disposable API tokens. Existing data is compared before and after each group. The runner performs no schema changes or fixture resets.
 

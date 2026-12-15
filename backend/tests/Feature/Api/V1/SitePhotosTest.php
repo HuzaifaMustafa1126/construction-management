@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Storage;
 use Mockery;
 use RuntimeException;
 use Spatie\Activitylog\Models\Activity;
+use Spatie\Permission\Models\Permission;
 use Tests\TestCase;
 
 class SitePhotosTest extends TestCase
@@ -144,8 +145,18 @@ class SitePhotosTest extends TestCase
     {
         $photo = $this->photo();
         $token = $this->token($this->admin);
-        $this->withToken($token)->postJson($this->url()."/{$photo->id}/review", ['action' => 'reject'])->assertUnprocessable()->assertJsonValidationErrors('review_notes');
-        $this->withToken($token)->postJson($this->url()."/{$photo->id}/review", ['action' => 'reject', 'review_notes' => 'Blurred'])->assertOk()->assertJsonPath('data.approval_status', 'rejected');
+        $url = $this->url()."/{$photo->id}/review";
+        $before = $this->photoRow($photo->id);
+        $this->withToken($token);
+        foreach ([[], ['review_notes' => null], ['review_notes' => " \t "], ['review_notes' => str_repeat('x', 5001)]] as $invalid) {
+            $this->postJson($url, ['action' => 'reject'] + $invalid)->assertUnprocessable()->assertJsonValidationErrors('review_notes');
+        }
+        $this->assertSame($before, $this->photoRow($photo->id));
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.rejected']);
+        $notes = str_repeat('x', 5000);
+        $this->postJson($url, ['action' => 'reject', 'review_notes' => $notes])->assertOk()
+            ->assertJsonPath('data.approval_status', 'rejected')->assertJsonPath('data.review_notes', $notes)
+            ->assertJsonPath('data.reviewed_by', $this->admin->id);
         $foreignReport = $this->withinCompany($this->otherCompany, fn () => DailySiteReport::factory()->create(['company_id' => $this->otherCompany->id, 'project_id' => $this->foreignProject->id, 'created_by' => $this->foreignAdmin->id]));
         $this->withToken($token)->post($this->url(), array_merge($this->payload(), ['daily_site_report_id' => $foreignReport->id]))->assertUnprocessable()->assertJsonValidationErrors('daily_site_report_id');
     }
@@ -193,7 +204,7 @@ class SitePhotosTest extends TestCase
         $this->withToken($this->token($this->admin))->post($this->url().'/batch', $this->batchPayload())
             ->assertInternalServerError();
 
-        $this->assertFailedBatchPreservedExistingPhoto($existing, $disk);
+        $this->assertFailedUploadPreservedExistingPhoto($existing, $disk);
     }
 
     public function test_batch_activity_failure_rolls_back_attempted_event_rows_and_originals(): void
@@ -220,7 +231,30 @@ class SitePhotosTest extends TestCase
         $this->assertSame(['files' => 3, 'photos' => 3, 'events' => 1], $beforeRollback);
         $this->assertStringNotContainsString('/site-photos/', json_encode($response->json(), JSON_UNESCAPED_SLASHES));
 
-        $this->assertFailedBatchPreservedExistingPhoto($existing, $disk);
+        $this->assertFailedUploadPreservedExistingPhoto($existing, $disk);
+    }
+
+    public function test_single_upload_audit_failure_rolls_back_the_row_and_cleans_the_new_original(): void
+    {
+        $existing = $this->photo();
+        $disk = Storage::disk('local');
+        $bytes = $disk->get($existing->storage_path);
+        $faulted = false;
+        Activity::created(function (Activity $activity) use ($disk, &$faulted): void {
+            if ($activity->event === 'site_photo.uploaded') {
+                $faulted = true;
+                $this->assertDatabaseCount('site_photos', 2);
+                $this->assertCount(2, $disk->allFiles());
+
+                throw new RuntimeException('Simulated single-photo audit failure.');
+            }
+        });
+        $this->withToken($this->token($this->admin))->post($this->url(), $this->payload())
+            ->assertInternalServerError()->assertJsonPath('message', 'The site photo upload could not be completed.');
+
+        $this->assertTrue($faulted);
+        $this->assertFailedUploadPreservedExistingPhoto($existing, $disk);
+        $this->assertSame($bytes, $disk->get($existing->storage_path));
     }
 
     public function test_stale_photo_reviews_and_uploader_metadata_update_are_rejected(): void
@@ -258,6 +292,258 @@ class SitePhotosTest extends TestCase
         $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.approved']);
     }
 
+    public function test_rejected_photo_is_corrected_resubmitted_and_reviewed_without_losing_original_or_history(): void
+    {
+        $report = $this->publishedReport();
+        $uploaderToken = $this->token($this->supervisor);
+        $adminToken = $this->token($this->admin);
+        $id = $this->withToken($uploaderToken)->post($this->url(), $this->payload() + ['daily_site_report_id' => $report->id])
+            ->assertCreated()->json('data.id');
+        $url = $this->url()."/{$id}";
+        $original = $this->photoRow($id);
+        $disk = Storage::disk('local');
+        $bytes = $disk->get($original['storage_path']);
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($adminToken)->postJson($url.'/review', ['action' => 'reject', 'review_notes' => 'Describe the completed work.'])
+            ->assertOk()->assertJsonPath('data.approval_status', 'rejected');
+        $rejection = DB::table('activity_log')->where('event', 'site_photo.rejected')->sole();
+        $this->assertSame($this->admin->id, (int) $rejection->causer_id);
+        $this->assertSame($id, (int) $rejection->subject_id);
+        $this->assertNotNull($rejection->created_at);
+        $this->assertSame('Describe the completed work.', json_decode($rejection->properties, true)['changes']['review_notes']);
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($uploaderToken)->patchJson($url, ['caption' => 'Footings complete', 'description' => 'North elevation'])
+            ->assertOk()->assertJsonPath('data.approval_status', 'rejected')
+            ->assertJsonPath('data.review_notes', 'Describe the completed work.')
+            ->assertJsonPath('data.reviewed_by', $this->admin->id);
+        $corrected = $this->photoRow($id);
+        $this->assertSame(array_replace($original, [
+            'caption' => 'Footings complete', 'description' => 'North elevation',
+            'approval_status' => 'rejected', 'reviewed_by' => $this->admin->id,
+            'reviewed_at' => $corrected['reviewed_at'], 'review_notes' => 'Describe the completed work.',
+            'updated_at' => $corrected['updated_at'],
+        ]), $corrected);
+
+        $this->call('POST', $url.'/resubmit', server: ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json'], content: '{}')
+            ->assertOk()->assertJsonPath('message', 'Photo resubmitted successfully.')
+            ->assertJsonPath('data.id', $id)->assertJsonPath('data.uploader.id', $this->supervisor->id)
+            ->assertJsonPath('data.daily_site_report_id', $report->id)->assertJsonPath('data.caption', 'Footings complete')
+            ->assertJsonPath('data.approval_status', 'pending')->assertJsonPath('data.is_client_visible', false)
+            ->assertJsonPath('data.reviewed_by', null)->assertJsonPath('data.reviewed_at', null)->assertJsonPath('data.review_notes', null)
+            ->assertJsonMissingPath('data.storage_path')->assertJsonMissingPath('data.original_filename')->assertJsonMissingPath('data.stored_filename');
+        $reset = $this->photoRow($id);
+        $this->assertSame(array_replace($corrected, [
+            'approval_status' => 'pending', 'is_client_visible' => 0,
+            'reviewed_by' => null, 'reviewed_at' => null, 'review_notes' => null, 'updated_at' => $reset['updated_at'],
+        ]), $reset);
+
+        $event = DB::table('activity_log')->where('event', 'site_photo.resubmitted')->sole();
+        $this->assertSame('site_photos', $event->log_name);
+        $this->assertSame(SitePhoto::class, $event->subject_type);
+        $this->assertSame($id, (int) $event->subject_id);
+        $this->assertSame(User::class, $event->causer_type);
+        $this->assertSame($this->supervisor->id, (int) $event->causer_id);
+        $this->assertNotNull($event->created_at);
+        $this->assertSame([
+            'company_id' => $this->company->id, 'project_id' => $this->project->id, 'photo_id' => $id,
+            'changes' => [
+                'before' => ['approval_status' => 'rejected', 'is_client_visible' => false],
+                'after' => ['approval_status' => 'pending', 'is_client_visible' => false],
+            ],
+        ], json_decode($event->properties, true));
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($adminToken)->patchJson($url.'/visibility', ['is_client_visible' => true])
+            ->assertUnprocessable()->assertJsonValidationErrors('is_client_visible');
+        $this->postJson($url.'/review', ['action' => 'approve'])->assertOk()->assertJsonPath('data.review_notes', null)
+            ->assertJsonPath('data.is_client_visible', false);
+        $this->patchJson($url.'/visibility', ['is_client_visible' => true])->assertOk()->assertJsonPath('data.is_client_visible', true);
+        $this->assertEquals($rejection, DB::table('activity_log')->where('id', $rejection->id)->first());
+        $this->assertDatabaseCount('site_photos', 1);
+        $this->assertSame($bytes, $disk->get($original['storage_path']));
+        $this->assertSame([$original['storage_path']], $disk->allFiles());
+    }
+
+    public function test_admin_can_resubmit_unchanged_photos_with_or_without_an_uploader_using_an_empty_body(): void
+    {
+        $this->withToken($this->token($this->admin))->withHeader('Accept', 'application/json');
+        foreach ([$this->supervisor->id, null] as $uploader) {
+            $photo = $this->photo(['approval_status' => 'rejected', 'uploaded_by' => $uploader]);
+            $this->post($this->url()."/{$photo->id}/resubmit")->assertOk()->assertJsonPath('data.approval_status', 'pending');
+            $this->assertSame($uploader, $this->photoRow($photo->id)['uploaded_by']);
+        }
+    }
+
+    public function test_resubmission_rejects_pending_approved_and_duplicate_requests_without_extra_writes(): void
+    {
+        $this->withToken($this->token($this->supervisor))->withHeader('Accept', 'application/json');
+        foreach (['pending', 'approved', 'rejected'] as $status) {
+            $photo = $this->photo(['approval_status' => $status, 'uploaded_by' => $this->supervisor->id]);
+            $url = $this->url()."/{$photo->id}/resubmit";
+            if ($status === 'rejected') {
+                $this->post($url)->assertOk();
+            }
+            $before = $this->photoRow($photo->id);
+            $bytes = Storage::disk('local')->get($photo->storage_path);
+            $this->post($url)->assertUnprocessable()
+                ->assertJsonPath('errors.approval_status.0', 'Only rejected photos can be resubmitted.');
+            $this->assertSame($before, $this->photoRow($photo->id));
+            $this->assertSame($bytes, Storage::disk('local')->get($photo->storage_path));
+        }
+        $this->assertSame(1, DB::table('activity_log')->where('event', 'site_photo.resubmitted')->count());
+    }
+
+    public function test_resubmission_authorization_and_scope_precede_workflow_validation(): void
+    {
+        $this->attach($this->project, $this->otherSupervisor, 'supervisor');
+        $readOnly = $this->user($this->company, 'photo_viewer');
+        $this->attach($this->project, $readOnly, 'supervisor');
+        setPermissionsTeamId($this->company->id);
+        try {
+            $readOnly->givePermissionTo(Permission::findByName('photos.view', 'web'));
+        } finally {
+            setPermissionsTeamId(null);
+        }
+        $mixedAdmin = $this->user($this->company, 'company_admin');
+        $this->grantRole($mixedAdmin, 'client');
+        $unassigned = $this->user($this->company, 'site_supervisor');
+        $suspended = $this->user($this->company, 'site_supervisor');
+        $this->attach($this->project, $suspended, 'supervisor');
+        $suspendedToken = $this->token($suspended);
+        $suspended->forceFill(['status' => 'Suspended'])->save();
+        $otherProject = $this->makeProject($this->company, $this->admin, 'PHOTO-WRONG');
+        $photo = $this->photo(['approval_status' => 'rejected', 'uploaded_by' => $this->supervisor->id]);
+        $withoutGrant = $this->photo(['approval_status' => 'rejected', 'uploaded_by' => $readOnly->id]);
+        $unassignedPhoto = $this->photo(['approval_status' => 'rejected', 'uploaded_by' => $unassigned->id]);
+        $orphan = $this->photo(['approval_status' => 'rejected', 'uploaded_by' => null]);
+        $deleted = $this->photo(['approval_status' => 'rejected']);
+        $this->withinCompany($this->company, fn () => $deleted->delete());
+        $url = $this->url()."/{$photo->id}/resubmit";
+        $before = DB::table('site_photos')->orderBy('id')->get()->all();
+
+        foreach ([
+            [$this->token($this->otherSupervisor), $url, 403],
+            [$this->token($readOnly), $url, 403],
+            [$this->token($readOnly), $this->url()."/{$withoutGrant->id}/resubmit", 403],
+            [$this->token($this->client), $url, 403],
+            [$this->token($mixedAdmin), $url, 403],
+            [$this->token($this->supervisor), $this->url()."/{$orphan->id}/resubmit", 403],
+            [$this->token($unassigned), $this->url()."/{$unassignedPhoto->id}/resubmit", 404],
+            [$this->token($this->foreignAdmin), $url, 404],
+            [$this->token($this->admin), "/api/v1/projects/{$otherProject->id}/photos/{$photo->id}/resubmit", 404],
+            [$this->token($this->admin), $this->url().'/999999/resubmit', 404],
+            [$this->token($this->admin), $this->url()."/{$deleted->id}/resubmit", 404],
+            [$suspendedToken, $url, 403],
+            ['', $url, 401],
+        ] as [$token, $target, $status]) {
+            $this->app['auth']->forgetGuards();
+            $this->withToken($token)->withHeader('Accept', 'application/json')->post($target)->assertStatus($status)
+                ->assertJsonMissingPath('errors.approval_status')->assertJsonMissingPath('errors.payload')->assertJsonMissingPath('data.approval_status');
+        }
+
+        $this->assertEquals($before, DB::table('site_photos')->orderBy('id')->get()->all());
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.resubmitted']);
+    }
+
+    public function test_resubmission_rejects_every_supplied_field_and_file_after_authorization(): void
+    {
+        $photo = $this->photo(['approval_status' => 'rejected']);
+        $url = $this->url()."/{$photo->id}/resubmit";
+        $before = $this->photoRow($photo->id);
+        $this->withToken($this->token($this->admin))->withHeader('Accept', 'application/json');
+        foreach ([
+            ['unexpected' => 'value'], ['unexpected' => null], ['unexpected' => false], ['unexpected' => 0],
+            ['unexpected' => ''], ['unexpected' => []], ['unexpected' => (object) []], ['caption' => 'Changed'],
+            ['company_id' => $this->otherCompany->id], ['review_notes' => 'Changed'], ['is_client_visible' => false],
+            ['storage_path' => 'somewhere'], ['correction_note' => null], [],
+        ] as $payload) {
+            $this->postJson($url, $payload)->assertUnprocessable()->assertJsonValidationErrors('payload');
+        }
+        $this->post($url, ['caption' => ''])->assertUnprocessable()->assertJsonValidationErrors('payload');
+        $this->post($url, ['photo' => $this->imageFile('unexpected.png')])->assertUnprocessable()->assertJsonValidationErrors('payload');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->supervisor))->postJson($url, ['unexpected' => null])
+            ->assertForbidden()->assertJsonMissingPath('errors.payload')->assertJsonMissingPath('errors.approval_status');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->foreignAdmin))->postJson($url, ['unexpected' => null])
+            ->assertNotFound()->assertJsonMissingPath('errors.payload')->assertJsonMissingPath('errors.approval_status');
+        $this->assertSame($before, $this->photoRow($photo->id));
+        $this->assertDatabaseMissing('activity_log', ['event' => 'site_photo.resubmitted']);
+    }
+
+    public function test_resubmitted_photo_stays_hidden_in_all_client_surfaces_when_the_report_is_published(): void
+    {
+        $report = $this->publishedReport();
+        $reportBefore = DB::table('daily_site_reports')->find($report->id);
+        $photo = $this->photo(['daily_site_report_id' => $report->id, 'approval_status' => 'rejected']);
+        $published = $this->photo(['daily_site_report_id' => $report->id, 'approval_status' => 'approved', 'is_client_visible' => true]);
+        $publishedBefore = $this->photoRow($published->id);
+        $url = $this->url()."/{$photo->id}";
+        $this->withToken($this->token($this->admin))->post($url.'/resubmit')->assertOk();
+        $this->get($url.'/file')->assertOk()->assertHeader('Content-Type', 'image/png');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->client));
+        $reportUrl = "/api/v1/projects/{$this->project->id}/daily-reports/{$report->id}";
+        foreach ([$this->url(), '/api/v1/site-photos', $reportUrl.'/photos'] as $listUrl) {
+            $this->getJson($listUrl)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $published->id);
+        }
+        $this->getJson($url)->assertNotFound();
+        $this->getJson($url.'/file')->assertNotFound();
+        $this->getJson($reportUrl)->assertOk()->assertJsonPath('data.status', 'approved');
+        $this->assertEquals($reportBefore, DB::table('daily_site_reports')->find($report->id));
+        $this->assertSame($publishedBefore, $this->photoRow($published->id));
+    }
+
+    public function test_audit_failure_rolls_back_resubmission_and_allows_a_later_request(): void
+    {
+        $photo = $this->photo(['daily_site_report_id' => $this->publishedReport()->id, 'caption' => 'Keep this caption']);
+        $url = $this->url()."/{$photo->id}";
+        $this->withToken($this->token($this->admin))->postJson($url.'/review', ['action' => 'reject', 'review_notes' => 'Original feedback'])->assertOk();
+        // Exercise restoration of all workflow fields, including a legacy visibility value.
+        DB::table('site_photos')->where('id', $photo->id)->update(['is_client_visible' => true]);
+        $before = $this->photoRow($photo->id);
+        $audit = DB::table('activity_log')->orderBy('id')->get()->all();
+        $disk = Storage::disk('local');
+        $bytes = $disk->get($photo->storage_path);
+        $faulted = false;
+        Activity::created(function (Activity $activity) use ($photo, &$faulted): void {
+            if ($activity->event === 'site_photo.resubmitted' && ! $faulted) {
+                $faulted = true;
+                $this->assertDatabaseHas('activity_log', ['id' => $activity->id, 'event' => 'site_photo.resubmitted']);
+                $this->assertSame('pending', $this->photoRow($photo->id)['approval_status']);
+
+                throw new RuntimeException('Simulated resubmission audit failure.');
+            }
+        });
+        $this->post($url.'/resubmit')->assertInternalServerError();
+        $this->assertTrue($faulted);
+        $this->assertSame($before, $this->photoRow($photo->id));
+        $this->assertEquals($audit, DB::table('activity_log')->orderBy('id')->get()->all());
+        $this->assertSame($bytes, $disk->get($photo->storage_path));
+        $this->assertSame([$photo->storage_path], $disk->allFiles());
+
+        $this->post($url.'/resubmit')->assertOk()->assertJsonPath('data.approval_status', 'pending');
+        $this->assertSame(1, DB::table('activity_log')->where('event', 'site_photo.resubmitted')->count());
+        $this->assertEquals($audit, DB::table('activity_log')->where('event', '!=', 'site_photo.resubmitted')->orderBy('id')->get()->all());
+        $this->assertSame($bytes, $disk->get($photo->storage_path));
+        $this->assertSame([$photo->storage_path], $disk->allFiles());
+    }
+
+    private function photoRow(int $id): array
+    {
+        return (array) DB::table('site_photos')->where('id', $id)->sole();
+    }
+
+    private function publishedReport(): DailySiteReport
+    {
+        return $this->withinCompany($this->company, fn () => DailySiteReport::factory()->create([
+            'company_id' => $this->company->id, 'project_id' => $this->project->id, 'created_by' => $this->admin->id,
+            'status' => 'approved', 'is_client_visible' => true,
+        ]));
+    }
+
     private function batchPayload(): array
     {
         return [
@@ -267,7 +553,7 @@ class SitePhotosTest extends TestCase
         ];
     }
 
-    private function assertFailedBatchPreservedExistingPhoto(SitePhoto $existing, FilesystemAdapter $disk): void
+    private function assertFailedUploadPreservedExistingPhoto(SitePhoto $existing, FilesystemAdapter $disk): void
     {
         $this->assertDatabaseCount('site_photos', 1);
         $this->assertDatabaseHas('site_photos', ['id' => $existing->id, 'storage_path' => $existing->storage_path]);
