@@ -10,11 +10,14 @@ use App\Http\Requests\Api\V1\StoreSitePhotoRequest;
 use App\Http\Requests\Api\V1\UpdateSitePhotoRequest;
 use App\Http\Requests\Api\V1\UpdateSitePhotoVisibilityRequest;
 use App\Http\Resources\Api\V1\SitePhotoResource;
+use App\Jobs\GenerateSitePhotoDerivatives;
 use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\SitePhoto;
+use App\Models\SitePhotoDerivative;
 use App\Support\Tenancy\TenantContext;
 use Closure;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -24,6 +27,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use League\Flysystem\FilesystemException;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -31,6 +35,11 @@ use Throwable;
 class SitePhotoController extends Controller
 {
     private const DISK = 'local';
+
+    private const DERIVATIVE_EDGES = [
+        SitePhotoDerivative::VARIANT_THUMBNAIL => 400,
+        SitePhotoDerivative::VARIANT_PREVIEW => 1600,
+    ];
 
     public function index(ListSitePhotosRequest $request, TenantContext $tenant, int $id): JsonResponse
     {
@@ -85,6 +94,7 @@ class SitePhotoController extends Controller
             $photo = DB::transaction(function () use ($request, $tenant, $project, &$stored): SitePhoto {
                 $photo = $this->persist($request->file('photo'), $request->safe()->except(['photo']), $tenant->companyId(), $project->id, $request->user()->id, $stored);
                 $this->log($request, $photo, 'site_photo.uploaded', ['caption' => $photo->caption, 'photo_date' => $photo->photo_date?->format('Y-m-d'), 'time_category' => $photo->time_category]);
+                GenerateSitePhotoDerivatives::scheduleUploads([$photo]);
 
                 return $photo;
             });
@@ -117,6 +127,7 @@ class SitePhotoController extends Controller
                 activity('site_photos')->causedBy($request->user())->event('site_photo.batch_uploaded')->withProperties([
                     'company_id' => $tenant->companyId(), 'project_id' => $project->id, 'photo_ids' => $photos->pluck('id')->all(), 'count' => $photos->count(),
                 ])->log('site_photo.batch_uploaded');
+                GenerateSitePhotoDerivatives::scheduleUploads($photos);
 
                 return $photos;
             });
@@ -142,26 +153,139 @@ class SitePhotoController extends Controller
 
     public function file(Request $request, TenantContext $tenant, int $id, int $photoId)
     {
-        if (! $request->user()->can('photos.view')) {
+        $photo = $this->photoForFile($request, $tenant, $id, $photoId);
+
+        return $photo ? $this->originalFile($photo) : $this->notFound();
+    }
+
+    public function variantFile(Request $request, TenantContext $tenant, int $id, int $photoId, string $variant)
+    {
+        if (! isset(self::DERIVATIVE_EDGES[$variant])) {
             return $this->notFound();
         }
-        $photo = $this->photo($request, $tenant, $id, $photoId);
-        if (! $photo || $photo->storage_disk !== self::DISK || ! Storage::disk(self::DISK)->exists($photo->storage_path)) {
+        $photo = $this->photoForFile($request, $tenant, $id, $photoId);
+        if (! $photo) {
+            return $this->notFound();
+        }
+
+        $derivative = $this->findDerivative($photo, $variant);
+        if ($derivative && $this->validDerivative($photo, $derivative)) {
+            $stream = $this->openFile($photo, $derivative->path);
+            if (is_resource($stream)) {
+                $size = fstat($stream)['size'] ?? null;
+                if ($size === $derivative->size_bytes) {
+                    return $this->streamFile($stream, 'image/webp', $size, "site-photo-{$photo->id}-{$variant}.webp", $variant);
+                }
+                fclose($stream);
+            }
+        }
+
+        return $this->originalFile($photo, fallback: true);
+    }
+
+    private function photoForFile(Request $request, TenantContext $tenant, int $id, int $photoId): ?SitePhoto
+    {
+        return $request->user()->can('photos.view') ? $this->photo($request, $tenant, $id, $photoId) : null;
+    }
+
+    private function findDerivative(SitePhoto $photo, string $variant): ?SitePhotoDerivative
+    {
+        try {
+            return $photo->derivatives()->where('variant', $variant)
+                ->where('status', SitePhotoDerivative::STATUS_READY)
+                ->where('processing_version', SitePhotoDerivative::PROCESSING_VERSION)
+                ->first();
+        } catch (QueryException $exception) {
+            $error = $exception->errorInfo ?? [];
+            $message = $error[2] ?? '';
+            $missingMariaDbTable = ($error[0] ?? null) === '42S02' && (int) ($error[1] ?? 0) === 1146
+                && preg_match("/\\ATable '[^']+\\.site_photo_derivatives' doesn't exist\\z/i", $message);
+            $missingSqliteTable = ($error[0] ?? null) === 'HY000' && (int) ($error[1] ?? 0) === 1
+                && $message === 'no such table: site_photo_derivatives';
+            if ($missingMariaDbTable || $missingSqliteTable) {
+                return null;
+            }
+
+            throw $exception;
+        }
+    }
+
+    private function validDerivative(SitePhoto $photo, SitePhotoDerivative $derivative): bool
+    {
+        $edge = self::DERIVATIVE_EDGES[$derivative->variant];
+        $directory = "companies/{$photo->company_id}/projects/{$photo->project_id}/site-photos/derivatives/{$photo->id}/{$derivative->processing_version}/";
+        if ($derivative->disk !== self::DISK || $derivative->mime_type !== 'image/webp'
+            || $derivative->size_bytes < 1 || min($derivative->width, $derivative->height) < 1
+            || max($derivative->width, $derivative->height) > $edge || ! is_string($derivative->path)
+            || ! preg_match('~\A'.preg_quote($directory, '~').'[0-9a-f]{32}\.webp\z~', $derivative->path)) {
+            return false;
+        }
+
+        $disk = Storage::disk(self::DISK);
+        $root = realpath($disk->path(''));
+        $file = realpath($disk->path($derivative->path));
+        if ($root === false || $file !== rtrim($root, '/\\').DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $derivative->path)
+            || ! is_file($file) || ! is_readable($file)) {
+            return false;
+        }
+        $header = @getimagesize($file);
+
+        return $header !== false && [$header[0], $header[1], $header[2]] === [$derivative->width, $derivative->height, IMAGETYPE_WEBP];
+    }
+
+    private function originalFile(SitePhoto $photo, bool $fallback = false)
+    {
+        if ($photo->storage_disk !== self::DISK || ! is_resource($stream = $this->openFile($photo, $photo->storage_path))) {
             return $this->notFound();
         }
         $extension = match ($photo->mime_type) {
             'image/jpeg' => 'jpg','image/png' => 'png','image/webp' => 'webp',default => 'img'
         };
 
-        return response()->stream(function () use ($photo): void {
-            $stream = Storage::disk(self::DISK)->readStream($photo->storage_path);
+        $size = $fallback ? (fstat($stream)['size'] ?? $photo->file_size) : $photo->file_size;
+
+        return $this->streamFile($stream, $photo->mime_type, $size, "site-photo-{$photo->id}.{$extension}", $fallback ? 'original' : null);
+    }
+
+    /** @return resource|null */
+    private function openFile(SitePhoto $photo, string $path)
+    {
+        try {
+            $disk = Storage::disk(self::DISK);
+            if (! $disk->fileExists($path)) {
+                return null;
+            }
+            $stream = $disk->readStream($path);
             if (is_resource($stream)) {
+                return $stream;
+            }
+        } catch (FilesystemException) {
+            // The file may disappear between lookup and opening.
+        }
+        rescue(fn () => Log::warning('Site photo stream could not be opened.', ['photo_id' => $photo->id]), report: false);
+
+        return null;
+    }
+
+    /** @param resource $stream */
+    private function streamFile($stream, string $mime, int $size, string $filename, ?string $variant = null)
+    {
+        $headers = [
+            'Content-Type' => $mime, 'Content-Length' => (string) $size,
+            'Content-Disposition' => 'inline; filename="'.$filename.'"',
+            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff',
+        ];
+        if ($variant !== null) {
+            $headers['X-Site-Photo-Variant'] = $variant;
+        }
+
+        return response()->stream(function () use ($stream): void {
+            try {
                 fpassthru($stream);
+            } finally {
                 fclose($stream);
             }
-        }, 200, ['Content-Type' => $photo->mime_type, 'Content-Length' => (string) $photo->file_size,
-            'Content-Disposition' => 'inline; filename="site-photo-'.$photo->id.'.'.$extension.'"',
-            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
+        }, 200, $headers);
     }
 
     public function update(UpdateSitePhotoRequest $request, TenantContext $tenant, int $id, int $photoId): JsonResponse

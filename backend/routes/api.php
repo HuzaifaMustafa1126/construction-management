@@ -223,6 +223,8 @@ Route::prefix('v1')->group(function () {
                 Route::post('/projects/{id}/photos/batch', [SitePhotoController::class, 'batch']);
                 Route::get('/projects/{id}/photos/{photoId}', [SitePhotoController::class, 'show']);
                 Route::get('/projects/{id}/photos/{photoId}/file', [SitePhotoController::class, 'file']);
+                Route::get('/projects/{id}/photos/{photoId}/file/{variant}', [SitePhotoController::class, 'variantFile'])
+                    ->whereIn('variant', ['thumbnail', 'preview']);
                 Route::match(['put', 'patch'], '/projects/{id}/photos/{photoId}', [SitePhotoController::class, 'update']);
                 Route::post('/projects/{id}/photos/{photoId}/review', [SitePhotoController::class, 'review']);
                 Route::post('/projects/{id}/photos/{photoId}/resubmit', [SitePhotoController::class, 'resubmit']);

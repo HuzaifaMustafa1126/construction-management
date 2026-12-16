@@ -6,11 +6,14 @@ use App\Models\Company;
 use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\SitePhoto;
+use App\Models\SitePhotoDerivative;
 use App\Models\User;
+use Illuminate\Database\QueryException;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Mockery;
 use RuntimeException;
@@ -529,6 +532,445 @@ class SitePhotosTest extends TestCase
         $this->assertEquals($audit, DB::table('activity_log')->where('event', '!=', 'site_photo.resubmitted')->orderBy('id')->get()->all());
         $this->assertSame($bytes, $disk->get($photo->storage_path));
         $this->assertSame([$photo->storage_path], $disk->allFiles());
+    }
+
+    public function test_derivative_migration_preserves_legacy_photos_and_enforces_scoped_metadata(): void
+    {
+        $db = DB::connection();
+        $this->assertSame('sqlite', $db->getDriverName());
+        $this->assertSame(':memory:', $db->getDatabaseName());
+        $this->assertSame('', $db->getPdo()->query('PRAGMA database_list')->fetch()['file']);
+        $this->assertSame(1, (int) $db->getPdo()->query('PRAGMA foreign_keys')->fetchColumn());
+        $migration = require database_path('migrations/2026_12_16_090000_create_site_photo_derivatives_table.php');
+        $migration->down();
+        $this->assertFalse(Schema::hasTable('site_photo_derivatives'));
+        $photo = $this->photo(['approval_status' => 'approved', 'is_client_visible' => true]);
+        $original = $this->photoRow($photo->id);
+        $migration->up();
+        $this->assertTrue(Schema::hasTable('site_photo_derivatives'));
+        $this->assertSame($original, $this->photoRow($photo->id));
+        $this->assertDatabaseCount('site_photo_derivatives', 0);
+
+        $pending = $this->withinCompany($this->company, function () use ($photo): SitePhotoDerivative {
+            $pending = new SitePhotoDerivative;
+            $pending->forceFill(['variant' => SitePhotoDerivative::VARIANT_THUMBNAIL]);
+            $photo->derivatives()->save($pending);
+            $this->assertTrue($photo->derivatives()->sole()->is($pending));
+            $this->assertTrue($pending->photo()->sole()->is($photo));
+
+            return $pending->fresh();
+        });
+        $this->assertSame(SitePhotoDerivative::STATUS_PENDING, $pending->status);
+        $this->assertSame(SitePhotoDerivative::PROCESSING_VERSION, $pending->processing_version);
+        foreach (['disk', 'path', 'mime_type', 'size_bytes', 'width', 'height', 'failure_code'] as $field) {
+            $this->assertNull($pending->{$field});
+        }
+        $this->withinCompany($this->otherCompany, function () use ($pending): void {
+            $this->assertNull(SitePhotoDerivative::find($pending->id));
+        });
+
+        $preview = ['site_photo_id' => $photo->id, 'variant' => SitePhotoDerivative::VARIANT_PREVIEW];
+        foreach ([
+            [$preview + ['status' => 'unknown'], 'CHECK constraint failed'],
+            [array_replace($preview, ['variant' => 'unknown']), 'CHECK constraint failed'],
+            [array_replace($preview, ['variant' => SitePhotoDerivative::VARIANT_THUMBNAIL]), 'UNIQUE constraint failed'],
+            [array_replace($preview, ['site_photo_id' => 999999]), 'FOREIGN KEY constraint failed'],
+        ] as [$row, $error]) {
+            try {
+                DB::table('site_photo_derivatives')->insert($row);
+                $this->fail('Expected derivative schema constraint failure.');
+            } catch (QueryException $exception) {
+                $this->assertStringContainsString($error, $exception->getMessage());
+            }
+        }
+        DB::table('site_photo_derivatives')->insert($preview + ['status' => SitePhotoDerivative::STATUS_FAILED]);
+        $this->withinCompany($this->company, function () use ($photo): void {
+            $this->assertSame(2, $photo->derivatives()->count());
+            $photo->delete();
+            $this->assertSame(0, $photo->derivatives()->count());
+        });
+        $this->assertDatabaseCount('site_photo_derivatives', 2);
+        $deleted = $this->photoRow($photo->id);
+        $migration->down();
+        $this->assertFalse(Schema::hasTable('site_photo_derivatives'));
+        $migration->up();
+        $this->assertDatabaseCount('site_photo_derivatives', 0);
+        $this->assertSame($deleted, $this->photoRow($photo->id));
+    }
+
+    public function test_protected_variants_stream_webp_with_generation_disabled_and_keep_original_endpoint_compatible(): void
+    {
+        config(['site_photos.derivatives_enabled' => false]);
+        $report = $this->publishedReport();
+        $photo = $this->photo(['daily_site_report_id' => $report->id]);
+        $this->readyDerivative($photo, 'thumbnail');
+        $this->readyDerivative($photo, 'preview');
+        $original = Storage::disk('local')->get($photo->storage_path);
+        $url = $this->url()."/{$photo->id}/file";
+        $before = $this->deliveryState();
+        $this->withToken($this->token($this->admin));
+
+        DB::enableQueryLog();
+        try {
+            $response = $this->get($url)->assertOk()->assertHeader('Content-Type', 'image/png')
+                ->assertHeader('Content-Length', (string) strlen($original))
+                ->assertHeader('Content-Disposition', 'inline; filename="site-photo-'.$photo->id.'.png"')
+                ->assertHeader('Cache-Control', 'no-store, private')->assertHeader('X-Content-Type-Options', 'nosniff')
+                ->assertHeaderMissing('X-Site-Photo-Variant');
+            $this->assertSame($original, $response->streamedContent());
+            $this->assertSame([], $this->derivativeQueries());
+
+            foreach (['thumbnail', 'preview'] as $variant) {
+                DB::flushQueryLog();
+                $bytes = $this->derivativeBytes($variant);
+                $response = $this->get($url.'/'.$variant)->assertOk()
+                    ->assertHeader('Content-Type', 'image/webp')->assertHeader('Content-Length', (string) strlen($bytes))
+                    ->assertHeader('Content-Disposition', 'inline; filename="site-photo-'.$photo->id.'-'.$variant.'.webp"')
+                    ->assertHeader('Cache-Control', 'no-store, private')->assertHeader('X-Content-Type-Options', 'nosniff')
+                    ->assertHeader('X-Site-Photo-Variant', $variant);
+                $this->assertSame($bytes, $response->streamedContent());
+                $queries = $this->derivativeQueries();
+                $this->assertCount(1, $queries);
+                $this->assertContains($variant, $queries[0]['bindings']);
+            }
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        $this->assertEquals($before, $this->deliveryState());
+    }
+
+    public function test_original_fallback_covers_legacy_rows_unusable_metadata_and_missing_files(): void
+    {
+        $photo = $this->photo();
+        $url = $this->url()."/{$photo->id}/file/thumbnail";
+        $original = Storage::disk('local')->get($photo->storage_path);
+        $this->withToken($this->token($this->admin));
+        $this->assertOriginalFallback($url, $photo, $original);
+        foreach ([
+            ['status' => 'pending', 'disk' => null, 'path' => null],
+            ['status' => 'failed'],
+            ['processing_version' => 2],
+            ['disk' => 'public'],
+            ['mime_type' => 'image/png'],
+            ['width' => 0],
+            ['height' => null],
+            ['width' => 401],
+            ['width' => 3],
+            ['size_bytes' => 0],
+            ['size_bytes' => 1],
+        ] as $overrides) {
+            $this->readyDerivative($photo, 'thumbnail', $overrides);
+            $before = $this->deliveryState();
+            $this->assertOriginalFallback($url, $photo, $original);
+            $this->assertEquals($before, $this->deliveryState());
+        }
+
+        $path = $this->readyDerivative($photo, 'thumbnail');
+        Storage::disk('local')->put($path, $original);
+        $this->assertOriginalFallback($url, $photo, $original);
+        Storage::disk('local')->delete($path);
+        $this->assertOriginalFallback($url, $photo, $original);
+        Storage::disk('local')->delete($photo->storage_path);
+        $this->getJson($url)->assertNotFound();
+        $this->readyDerivative($photo, 'thumbnail');
+        $response = $this->get($url)->assertOk()->assertHeader('X-Site-Photo-Variant', 'thumbnail');
+        $this->assertSame($this->derivativeBytes('thumbnail'), $response->streamedContent());
+        $this->getJson($this->url()."/{$photo->id}/file")->assertNotFound();
+    }
+
+    public function test_variant_falls_back_before_migration_but_surfaces_unrelated_database_failure(): void
+    {
+        config(['site_photos.derivatives_enabled' => false]);
+        $photo = $this->photo();
+        $url = $this->url()."/{$photo->id}/file/preview";
+        $this->withToken($this->token($this->admin));
+        $migration = require database_path('migrations/2026_12_16_090000_create_site_photo_derivatives_table.php');
+        $migration->down();
+        try {
+            $id = $this->post($this->url(), $this->payload())->assertCreated()->json('data.id');
+            $this->post($this->url().'/batch', $this->batchPayload())->assertCreated()->assertJsonCount(2, 'data');
+            $this->patchJson($this->url()."/{$id}", ['caption' => 'Original-only upload'])->assertOk();
+            $this->postJson($this->url()."/{$id}/review", ['action' => 'approve'])->assertOk();
+            $this->getJson($this->url())->assertOk()->assertJsonCount(4, 'data');
+            $this->get($this->url()."/{$id}/file")->assertOk()->assertHeaderMissing('X-Site-Photo-Variant');
+            $this->assertDatabaseCount('jobs', 0);
+            $this->assertOriginalFallback($url, $photo, Storage::disk('local')->get($photo->storage_path));
+            Schema::create('site_photo_derivatives', fn ($table) => $table->id());
+            $this->withoutExceptionHandling();
+            try {
+                $this->get($url);
+                $this->fail('The unrelated database failure should have propagated.');
+            } catch (QueryException $exception) {
+                $this->assertStringContainsString('no such column', $exception->getMessage());
+            }
+        } finally {
+            $migration->down();
+            $migration->up();
+        }
+    }
+
+    public function test_variant_authorization_matches_the_original_and_precedes_derivative_lookup(): void
+    {
+        $visible = ['approval_status' => 'approved', 'is_client_visible' => true];
+        $draftParent = $this->publishedReport();
+        DB::table('daily_site_reports')->where('id', $draftParent->id)->update(['status' => 'draft', 'is_client_visible' => false]);
+        $published = $this->photo($visible + ['daily_site_report_id' => $draftParent->id]);
+        $this->readyDerivative($published, 'preview');
+        $pending = $this->photo(['approval_status' => 'pending', 'is_client_visible' => true]);
+        $rejected = $this->photo(['approval_status' => 'rejected', 'is_client_visible' => true]);
+        $unpublished = $this->photo(['approval_status' => 'approved', 'is_client_visible' => false]);
+        $deleted = $this->photo($visible);
+        foreach ([$pending, $rejected, $unpublished, $deleted] as $photo) {
+            $this->readyDerivative($photo, 'preview');
+        }
+        $this->withinCompany($this->company, fn () => $deleted->delete());
+        $mixed = $this->user($this->company, 'company_admin');
+        $this->grantRole($mixed, 'client');
+        $viewer = $this->user($this->company, 'no_photo_view');
+        $this->attach($this->project, $viewer, 'supervisor');
+        $otherProject = $this->makeProject($this->company, $this->admin, 'PHOTO-VARIANT-OTHER');
+        $publishedUrl = $this->url()."/{$published->id}/file";
+        $this->getJson($publishedUrl.'/preview')->assertUnauthorized();
+        $this->withToken($this->token($this->admin))->getJson($publishedUrl.'/original')->assertNotFound();
+
+        DB::enableQueryLog();
+        try {
+            foreach ([
+                [$this->client, $this->url()."/{$pending->id}/file"],
+                [$this->client, $this->url()."/{$rejected->id}/file"],
+                [$this->client, $this->url()."/{$unpublished->id}/file"],
+                [$mixed, $this->url()."/{$pending->id}/file"],
+                [$this->admin, $this->url()."/{$deleted->id}/file"],
+                [$this->foreignAdmin, $publishedUrl],
+                [$viewer, $publishedUrl],
+                [$this->otherSupervisor, $publishedUrl],
+                [$this->admin, "/api/v1/projects/{$otherProject->id}/photos/{$published->id}/file"],
+            ] as [$user, $url]) {
+                $this->app['auth']->forgetGuards();
+                DB::flushQueryLog();
+                $this->withToken($this->token($user))->getJson($url)->assertNotFound();
+                $this->getJson($url.'/preview')->assertNotFound();
+                $this->assertSame([], $this->derivativeQueries());
+            }
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        foreach ([$this->client, $mixed] as $user) {
+            $this->app['auth']->forgetGuards();
+            $this->withToken($this->token($user));
+            $response = $this->get($publishedUrl.'/preview')->assertOk()->assertHeader('X-Site-Photo-Variant', 'preview');
+            $this->assertSame($this->derivativeBytes('preview'), $response->streamedContent());
+        }
+    }
+
+    public function test_derivative_metadata_cannot_point_outside_its_private_photo_directory(): void
+    {
+        $photo = $this->photo();
+        $otherPhoto = $this->photo();
+        $otherPath = $this->readyDerivative($otherPhoto, 'thumbnail');
+        $foreignPath = "companies/{$this->otherCompany->id}/projects/{$this->foreignProject->id}/site-photos/derivatives/{$photo->id}/1/".str_repeat('a', 32).'.webp';
+        $disk = Storage::disk('local');
+        $disk->put($foreignPath, $this->derivativeBytes('thumbnail'));
+        $url = $this->url()."/{$photo->id}/file/thumbnail";
+        $original = $disk->get($photo->storage_path);
+        $this->withToken($this->token($this->admin));
+        // Remove the other row while retaining its file so the disk/path unique index
+        // does not mask the delivery-time scope checks.
+        DB::table('site_photo_derivatives')->where('site_photo_id', $otherPhoto->id)->delete();
+        foreach ([$foreignPath, $otherPath, $disk->path($foreignPath), 'companies/../'.$foreignPath] as $path) {
+            $this->readyDerivative($photo, 'thumbnail', ['path' => $path]);
+            $this->assertOriginalFallback($url, $photo, $original);
+        }
+    }
+
+    public function test_original_only_photo_keeps_its_lifecycle_without_dispatch_when_generation_is_enabled(): void
+    {
+        $report = $this->publishedReport();
+        $photo = $this->photo(['daily_site_report_id' => $report->id, 'uploaded_by' => $this->supervisor->id]);
+        $reportRow = DB::table('daily_site_reports')->find($report->id);
+        $original = $this->photoRow($photo->id);
+        $disk = Storage::disk('local');
+        $bytes = $disk->get($photo->storage_path);
+        $hash = hash('sha256', $bytes);
+        $url = $this->url()."/{$photo->id}";
+        $admin = $this->token($this->admin);
+        config(['site_photos.derivatives_enabled' => true]);
+
+        $this->withToken($admin);
+        foreach ([$this->url(), '/api/v1/site-photos', "/api/v1/projects/{$this->project->id}/daily-reports/{$report->id}/photos"] as $listing) {
+            $this->getJson($listing)->assertOk()->assertJsonPath('data.0.id', $photo->id)->assertJsonMissingPath('data.0.derivatives');
+        }
+        $this->getJson($url)->assertOk()->assertJsonPath('data.id', $photo->id)->assertJsonMissingPath('data.derivatives');
+        $this->assertSame($bytes, $this->get($url.'/file')->assertOk()->streamedContent());
+        foreach (['thumbnail', 'preview'] as $variant) {
+            $this->assertOriginalFallback($url.'/file/'.$variant, $photo, $bytes);
+        }
+        $this->assertSame($original, $this->photoRow($photo->id));
+        $this->assertDatabaseCount('activity_log', 0);
+
+        $this->postJson($url.'/review', ['action' => 'reject', 'review_notes' => 'Keep the original in the photo record.'])->assertOk();
+        $rejection = DB::table('activity_log')->where('event', 'site_photo.rejected')->sole();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($this->token($this->supervisor))->patchJson($url, ['caption' => 'Corrected'])->assertOk()
+            ->assertJsonPath('data.review_notes', 'Keep the original in the photo record.');
+        $this->post($url.'/resubmit')->assertOk()->assertJsonPath('data.approval_status', 'pending');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($admin)->postJson($url.'/review', ['action' => 'approve'])->assertOk();
+        $this->patchJson($url.'/visibility', ['is_client_visible' => true])->assertOk();
+        $this->patchJson($url.'/visibility', ['is_client_visible' => false])->assertOk();
+        $this->deleteJson($url)->assertOk();
+        foreach (['/file', '/file/thumbnail', '/file/preview'] as $path) {
+            $this->getJson($url.$path)->assertNotFound();
+        }
+        $final = $this->photoRow($photo->id);
+        $this->assertSame(array_replace($original, [
+            'caption' => 'Corrected', 'approval_status' => 'approved', 'reviewed_by' => $this->admin->id,
+            'reviewed_at' => $final['reviewed_at'], 'updated_at' => $final['updated_at'], 'deleted_at' => $final['deleted_at'],
+        ]), $final);
+        $this->assertSoftDeleted('site_photos', ['id' => $photo->id]);
+        $this->assertSame($hash, hash('sha256', $disk->get($photo->storage_path)));
+        $this->assertEquals($reportRow, DB::table('daily_site_reports')->find($report->id));
+        $this->assertEquals($rejection, DB::table('activity_log')->find($rejection->id));
+        $this->assertDatabaseCount('site_photo_derivatives', 0);
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
+    public function test_mixed_variant_states_are_independent_and_ready_files_survive_photo_mutations_and_soft_delete(): void
+    {
+        $photo = $this->photo(['approval_status' => 'rejected', 'review_notes' => 'Historical feedback']);
+        $disk = Storage::disk('local');
+        $original = $disk->get($photo->storage_path);
+        $url = $this->url()."/{$photo->id}";
+        $this->withToken($this->token($this->admin));
+        foreach ([
+            ['pending', 'pending'], ['ready', 'pending'], ['ready', 'failed'],
+            ['failed', 'ready'], ['failed', 'failed'],
+        ] as [$thumbnailStatus, $previewStatus]) {
+            $statuses = ['thumbnail' => $thumbnailStatus, 'preview' => $previewStatus];
+            foreach ($statuses as $variant => $status) {
+                $this->readyDerivative($photo, $variant, $status === 'ready'
+                    ? [] : ['status' => $status, 'path' => null, 'disk' => null]);
+            }
+            $before = $this->deliveryState();
+            foreach ($statuses as $variant => $status) {
+                $variantUrl = $url.'/file/'.$variant;
+                if ($status === 'ready') {
+                    $response = $this->get($variantUrl)->assertOk()->assertHeader('X-Site-Photo-Variant', $variant)
+                        ->assertHeader('Content-Type', 'image/webp');
+                    $this->assertSame($this->derivativeBytes($variant), $response->streamedContent());
+                } else {
+                    $this->assertOriginalFallback($variantUrl, $photo, $original);
+                }
+            }
+            $this->assertEquals($before, $this->deliveryState());
+        }
+
+        $paths = [];
+        foreach (['thumbnail', 'preview'] as $variant) {
+            $paths[$variant] = $this->readyDerivative($photo, $variant);
+        }
+        $ready = DB::table('site_photo_derivatives')->orderBy('id')->get()->all();
+        $files = $disk->allFiles();
+        config(['site_photos.derivatives_enabled' => true]);
+        $this->patchJson($url, ['description' => 'Metadata only'])->assertOk();
+        $this->post($url.'/resubmit')->assertOk();
+        $this->deleteJson($url)->assertOk();
+        $this->getJson($url.'/file')->assertNotFound();
+        foreach ($paths as $variant => $path) {
+            $this->getJson($url.'/file/'.$variant)->assertNotFound();
+            $this->assertSame($this->derivativeBytes($variant), $disk->get($path));
+        }
+        $this->assertEquals($ready, DB::table('site_photo_derivatives')->orderBy('id')->get()->all());
+        $this->assertSame($files, $disk->allFiles());
+        $this->assertSame(hash('sha256', $original), hash('sha256', $disk->get($photo->storage_path)));
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
+    public function test_original_fallback_preserves_historical_formats_and_inputs_outside_worker_limits(): void
+    {
+        if (! extension_loaded('gd')) {
+            $this->markTestSkipped('GD is required to generate isolated historical-image fixtures.');
+        }
+        $encode = static function (int $width, int $height, string $format): string {
+            $image = imagecreatetruecolor($width, $height);
+            ob_start();
+            ('image'.$format)($image);
+
+            return ob_get_clean();
+        };
+        $webp = $this->derivativeBytes('thumbnail');
+        $chunk = static fn (string $tag, string $data): string => $tag.pack('V', strlen($data)).$data.(strlen($data) % 2 ? "\0" : '');
+        $frame = "\0\0\0\0\0\0\x01\0\0\x02\0\0\x64\0\0\0".substr($webp, 12);
+        $animation = 'WEBP'.$chunk('VP8X', "\x02\0\0\0\x01\0\0\x02\0\0").$chunk('ANIM', str_repeat("\0", 6))
+            .str_repeat($chunk('ANMF', $frame), 2);
+        config(['site_photos.derivatives_enabled' => false]);
+        $this->withToken($this->token($this->admin));
+        foreach ([
+            ['jpg', 'image/jpeg', $encode(24, 48, 'jpeg'), [24, 48]],
+            ['png', 'image/png', $encode(8193, 2, 'png'), [8193, 2]],
+            ['webp', 'image/webp', $webp, [2, 3]],
+            ['webp', 'image/webp', 'RIFF'.pack('V', strlen($animation)).$animation, [2, 3]],
+        ] as [$extension, $mime, $bytes, $dimensions]) {
+            $this->assertSame($dimensions, array_slice(getimagesizefromstring($bytes), 0, 2));
+            $id = $this->post($this->url(), ['photo' => UploadedFile::fake()->createWithContent('fixture.'.$extension, $bytes)] + $this->payload())
+                ->assertCreated()->assertJsonPath('data.mime_type', $mime)->json('data.id');
+            $photo = $this->withinCompany($this->company, fn () => SitePhoto::findOrFail($id));
+            $url = $this->url()."/{$id}/file";
+            $hash = hash('sha256', $bytes);
+            $before = $this->deliveryState();
+            foreach (['thumbnail', 'preview'] as $variant) {
+                $this->assertOriginalFallback($url.'/'.$variant, $photo, $bytes, $extension);
+            }
+            $this->assertEquals($before, $this->deliveryState());
+            $this->assertSame($hash, hash('sha256', Storage::disk('local')->get($photo->storage_path)));
+        }
+        $this->assertDatabaseCount('site_photo_derivatives', 0);
+        $this->assertDatabaseCount('jobs', 0);
+    }
+
+    private function assertOriginalFallback(string $url, SitePhoto $photo, string $original, string $extension = 'png'): void
+    {
+        $response = $this->get($url)->assertOk()->assertHeader('Content-Type', $photo->mime_type)
+            ->assertHeader('Content-Length', (string) strlen($original))
+            ->assertHeader('Content-Disposition', 'inline; filename="site-photo-'.$photo->id.'.'.$extension.'"')
+            ->assertHeader('Cache-Control', 'no-store, private')->assertHeader('X-Content-Type-Options', 'nosniff')
+            ->assertHeader('X-Site-Photo-Variant', 'original');
+        $this->assertSame($original, $response->streamedContent());
+    }
+
+    private function readyDerivative(SitePhoto $photo, string $variant, array $overrides = []): string
+    {
+        $path = "companies/{$photo->company_id}/projects/{$photo->project_id}/site-photos/derivatives/{$photo->id}/1/".bin2hex(random_bytes(16)).'.webp';
+        $bytes = $this->derivativeBytes($variant);
+        Storage::disk('local')->put($path, $bytes);
+        [$width, $height] = $variant === 'thumbnail' ? [2, 3] : [3, 2];
+        DB::table('site_photo_derivatives')->updateOrInsert(['site_photo_id' => $photo->id, 'variant' => $variant], $overrides + [
+            'status' => 'ready', 'disk' => 'local', 'path' => $path, 'mime_type' => 'image/webp',
+            'width' => $width, 'height' => $height, 'size_bytes' => strlen($bytes), 'processing_version' => 1,
+        ]);
+
+        return $path;
+    }
+
+    private function derivativeBytes(string $variant): string
+    {
+        return base64_decode($variant === 'thumbnail'
+            ? 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoCAAMAAUAmJaQAA3AA/v02aAA='
+            : 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoDAAIAAUAmJaQAA3AA/v02aAA=');
+    }
+
+    private function derivativeQueries(): array
+    {
+        return array_values(array_filter(DB::getQueryLog(), fn (array $query) => str_contains($query['query'], 'site_photo_derivatives')));
+    }
+
+    private function deliveryState(): array
+    {
+        return array_map(fn (string $table) => DB::table($table)->orderBy('id')->get()->all(), [
+            'site_photos', 'site_photo_derivatives', 'daily_site_reports', 'activity_log', 'jobs',
+        ]);
     }
 
     private function photoRow(int $id): array

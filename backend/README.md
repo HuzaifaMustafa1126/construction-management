@@ -400,3 +400,32 @@ New modules should include migrations, models, authorization policies, request v
 ## License
 
 Built on Laravel, which is licensed under the [MIT License](https://opensource.org/licenses/MIT).
+
+## Site photo derivative worker
+
+Derivative processing defaults to disabled. Set `SITE_PHOTO_DERIVATIVES_ENABLED=true`
+only after the additive
+derivative migration is applied and the worker PHP runtime can load GD with
+JPEG, PNG and WebP decode support, WebP encoding, Fileinfo and EXIF. The worker
+and web application must share the private local storage root. Enabled uploads
+enqueue on the database connection and the dedicated `site-photos` queue.
+Verify that the queue's reservation timeout exceeds the job timeout of 30
+seconds. The database default reservation timeout is 90 seconds.
+
+For isolated XAMPP verification, use the worker PHP binary with
+`-d extension=gd`. On Windows, a supervisor can run one job per child using
+`php -d extension=gd artisan queue:work database --queue=site-photos --once`.
+Use a Windows Job Object or equivalent supervisor to enforce a process-tree
+deadline below the reservation timeout (for example 45 seconds with the
+default 90-second reservation), wait for child termination before
+starting its replacement, and back off while idle. Verify process termination,
+retry after reservation expiry, shared storage and available memory in the
+deployment environment before unattended activation. Laravel's PHP timeout
+requires PCNTL, which this Windows runtime lacks.
+
+Pending rows can outlive a failed or missed dispatch or a crashed worker.
+Failed variants can be regenerated after their underlying cause is corrected.
+The planned reconciliation command should retry stale pending records and
+clean unreferenced files within the derivative namespace after a grace period.
+It must check the database writer before deleting any file and retain a file
+when its reference or commit outcome cannot be established.
