@@ -11,9 +11,12 @@ use App\Models\User;
 use App\Services\SitePhotoImageProcessor;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Queue\Events\JobQueueing;
 use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Tests\TestCase;
@@ -23,6 +26,8 @@ class SitePhotoDerivativeJobsTest extends TestCase
     private Company $company;
 
     private Project $project;
+
+    private string $backfillOutput;
 
     protected function setUp(): void
     {
@@ -289,6 +294,235 @@ class SitePhotoDerivativeJobsTest extends TestCase
         $this->assertSoftDeleted('site_photos', ['id' => $id]);
         $this->assertPending($id);
         $this->assertSame($before, Storage::disk('local')->allFiles());
+    }
+
+    public function test_backfill_validates_scope_bounds_schema_and_activation_before_writing(): void
+    {
+        $id = $this->historicalPhoto();
+        [, $otherProject] = $this->actingCompany();
+        foreach ([
+            ['--company' => null], ['--company' => 999999], ['--project' => $otherProject->id],
+            ['--limit' => null], ['--limit' => 501], ['--batch-size' => 101], ['--after-id' => -1],
+        ] as $options) {
+            app(TenantContext::class)->establish($this->company);
+            $this->assertSame(2, $this->backfill($options));
+            $this->assertFalse(app(TenantContext::class)->hasCompany());
+        }
+        config(['site_photos.derivatives_enabled' => false]);
+        $this->assertSame(1, $this->backfill());
+        $this->assertStringContainsString('requires enabled derivative processing', $this->backfillOutput);
+        $before = $this->backfillState();
+        $this->assertSame(0, $this->backfill(['--dry-run' => true]));
+        $this->assertStringContainsString('Photos eligible: 1', $this->backfillOutput);
+        $this->assertStringContainsString("Resume cursor: $id", $this->backfillOutput);
+        $this->assertEquals($before, $this->backfillState());
+        Schema::drop('site_photo_derivatives');
+        $this->assertSame(1, $this->backfill(['--dry-run' => true]));
+        $this->assertStringContainsString('migration must be applied', $this->backfillOutput);
+    }
+
+    public function test_backfill_scan_limit_counts_ineligible_photos_and_cursor_resumes_within_tenant(): void
+    {
+        $unsafe = $this->historicalPhoto();
+        $first = $this->historicalPhoto();
+        $deleted = $this->historicalPhoto();
+        $second = $this->historicalPhoto();
+        DB::table('site_photos')->where('id', $unsafe)->update(['storage_path' => '../outside.png']);
+        $this->withinCompany($this->company, fn () => SitePhoto::findOrFail($deleted)->delete());
+        [, $otherProject] = $this->actingCompany();
+        $outside = $this->historicalPhoto($otherProject);
+        $before = $this->backfillState();
+        $this->assertSame(0, $this->backfill(['--limit' => 2, '--batch-size' => 1, '--dry-run' => true]));
+        $this->assertStringContainsString('Photos scanned: 2', $this->backfillOutput);
+        $this->assertStringContainsString('Photos eligible: 1', $this->backfillOutput);
+        $this->assertStringContainsString('Skip reason original_unusable: 1', $this->backfillOutput);
+        $this->assertStringContainsString("Resume cursor: $first", $this->backfillOutput);
+        $this->assertEquals($before, $this->backfillState());
+        $this->assertSame(0, $this->backfill(['--after-id' => $first]));
+        $this->assertStringContainsString('Photos scanned: 1', $this->backfillOutput);
+        $this->assertStringContainsString('Scan exhausted: yes', $this->backfillOutput);
+        $this->assertSame($second, $this->queuedJob()->photoId);
+        $this->assertDatabaseCount('site_photo_derivatives', 2);
+        $this->assertDatabaseMissing('site_photo_derivatives', ['site_photo_id' => $outside]);
+        $this->assertFalse(app(TenantContext::class)->hasCompany());
+    }
+
+    public function test_backfill_prepares_only_missing_old_or_unusable_variants_and_keeps_ready_and_newer_rows(): void
+    {
+        $id = $this->upload();
+        $this->work();
+        $ready = DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', 'thumbnail')->sole();
+        $oldPreview = DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', 'preview')->sole();
+        DB::table('site_photo_derivatives')->where('id', $oldPreview->id)->delete();
+        $this->assertSame(0, $this->backfill());
+        $this->assertSame(['preview'], $this->queuedJob()->variants);
+        $this->assertStringContainsString('Variants prepared: 1', $this->backfillOutput);
+        $this->assertEquals($ready, DB::table('site_photo_derivatives')->find($ready->id));
+        Storage::disk('local')->assertExists($oldPreview->path);
+        $this->work();
+
+        $preview = DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', 'preview')->sole();
+        DB::table('site_photo_derivatives')->where('id', $ready->id)->update(['processing_version' => 2]);
+        Storage::disk('local')->delete($preview->path);
+        $this->assertSame(0, $this->backfill());
+        $this->assertSame(['preview'], $this->queuedJob()->variants);
+        $this->assertDatabaseHas('site_photo_derivatives', ['id' => $ready->id, 'processing_version' => 2, 'path' => $ready->path]);
+        $this->work();
+        $current = DB::table('site_photo_derivatives')->find($preview->id);
+        DB::table('site_photo_derivatives')->where('id', $preview->id)->update(['processing_version' => 0]);
+        $this->assertSame(0, $this->backfill());
+        $this->assertSame(['preview'], $this->queuedJob()->variants);
+        $this->assertDatabaseHas('site_photo_derivatives', ['id' => $preview->id, 'processing_version' => 1, 'path' => null]);
+        Storage::disk('local')->assertExists($current->path);
+        Storage::disk('local')->assertExists($ready->path);
+    }
+
+    public function test_backfill_defers_live_delayed_reserved_and_unknown_queue_work_and_recovers_stale_pending(): void
+    {
+        $id = $this->upload();
+        $this->agePending($id);
+        $job = DB::table('jobs')->sole();
+        foreach ([
+            ['available_at' => time() - 10, 'reserved_at' => null],
+            ['available_at' => time() + 120, 'reserved_at' => null],
+            ['available_at' => time() - 10, 'reserved_at' => time() - 1],
+            ['available_at' => time() - 10, 'reserved_at' => time() - 91],
+        ] as $queueState) {
+            DB::table('jobs')->where('id', $job->id)->update($queueState);
+            $this->assertSame(0, $this->backfill());
+            $this->assertStringContainsString('Skip reason outstanding_job: 1', $this->backfillOutput);
+            $this->assertDatabaseCount('jobs', 1);
+        }
+        $oldPayload = json_decode($job->payload, true);
+        $oldPayload['displayName'] = GenerateSitePhotoDerivatives::class;
+        DB::table('jobs')->where('id', $job->id)->update(['payload' => json_encode($oldPayload)]);
+        $this->assertSame(0, $this->backfill());
+        $this->assertStringContainsString('Skip reason queue_state_uncertain: 1', $this->backfillOutput);
+        DB::table('jobs')->where('id', $job->id)->delete();
+        $this->assertSame(0, $this->backfill());
+        $this->assertSame(['thumbnail', 'preview'], $this->queuedJob()->variants);
+        $this->assertSame(0, $this->backfill());
+        $this->assertStringContainsString('recent_or_untracked_pending', $this->backfillOutput);
+        $this->assertDatabaseCount('jobs', 1);
+    }
+
+    public function test_backfill_retry_failed_only_claims_known_transient_failures(): void
+    {
+        $id = $this->upload();
+        DB::table('jobs')->delete();
+        $other = $this->historicalPhoto();
+        $this->failVariant($id, 'thumbnail', 'storage_write_failed');
+        $this->failVariant($id, 'preview', 'unsupported_animation');
+        foreach (['thumbnail' => 'unclassified', 'preview' => 'gd_unavailable'] as $variant => $code) {
+            DB::table('site_photo_derivatives')->insert(['site_photo_id' => $other, 'variant' => $variant, 'status' => 'failed', 'failure_code' => $code]);
+        }
+        $before = $this->backfillState();
+        $this->assertSame(0, $this->backfill());
+        $this->assertStringContainsString('retry_failed_required', $this->backfillOutput);
+        $this->assertEquals($before, $this->backfillState());
+        $this->assertSame(0, $this->backfill(['--retry-failed' => true]));
+        $this->assertSame(['thumbnail'], $this->queuedJob()->variants);
+        $this->assertStringContainsString('worker_runtime_unverified', $this->backfillOutput);
+        $this->assertStringContainsString('unknown_failure', $this->backfillOutput);
+        $this->assertStringContainsString('permanent_failure', $this->backfillOutput);
+        $this->assertDatabaseHas('site_photo_derivatives', ['site_photo_id' => $id, 'variant' => 'preview', 'status' => 'failed']);
+    }
+
+    public function test_backfill_dispatch_follows_commit_and_failed_dispatch_leaves_original_and_audit_for_recovery(): void
+    {
+        $id = $this->historicalPhoto();
+        $before = $this->backfillState();
+        Event::listen(JobQueueing::class, function (JobQueueing $event) use ($id): void {
+            if ($event->queue === GenerateSitePhotoDerivatives::QUEUE) {
+                $this->assertSame(0, DB::transactionLevel());
+                $this->assertPending($id);
+            }
+        });
+        DB::statement("CREATE TRIGGER reject_backfill_job BEFORE INSERT ON jobs BEGIN SELECT RAISE(FAIL, 'synthetic failure'); END");
+        $this->assertSame(1, $this->backfill());
+        $this->assertStringContainsString('Jobs dispatched: 0', $this->backfillOutput);
+        $this->assertStringContainsString('Failures: 1', $this->backfillOutput);
+        $this->assertPending($id);
+        $this->assertDatabaseCount('jobs', 0);
+        $after = $this->backfillState();
+        $this->assertEquals($before['photos'], $after['photos']);
+        $this->assertEquals($before['audit'], $after['audit']);
+        $this->assertSame($before['files'], $after['files']);
+        DB::statement('DROP TRIGGER reject_backfill_job');
+        $this->agePending($id);
+        $this->assertSame(0, $this->backfill());
+        $this->assertStringContainsString('Jobs dispatched: 1', $this->backfillOutput);
+        $this->assertDatabaseCount('jobs', 1);
+    }
+
+    public function test_backfill_rechecks_identity_and_competing_publication_under_the_lock(): void
+    {
+        $deleted = $this->historicalPhoto();
+        $changed = $this->historicalPhoto();
+        $published = $this->upload();
+        $this->work();
+        $readyPaths = $this->readyPaths($published);
+        DB::table('site_photo_derivatives')->where('site_photo_id', $published)->update(['status' => 'pending', 'updated_at' => now()->subMinutes(16)]);
+        SitePhoto::retrieved(function (SitePhoto $photo) use ($deleted, $changed, $published): void {
+            if (DB::transactionLevel() === 0 && $photo->id === $deleted) {
+                DB::table('site_photos')->where('id', $deleted)->update(['deleted_at' => now()]);
+            }
+            if (DB::transactionLevel() === 0 && $photo->id === $changed) {
+                DB::table('site_photos')->where('id', $changed)->update(['file_size' => $photo->file_size + 1]);
+            }
+            if (DB::transactionLevel() === 0 && $photo->id === $published) {
+                DB::table('site_photo_derivatives')->where('site_photo_id', $published)->update(['status' => 'ready']);
+            }
+        });
+        $this->assertSame(0, $this->backfill());
+        $this->assertStringContainsString('Skip reason photo_changed: 2', $this->backfillOutput);
+        $this->assertStringContainsString('Skip reason valid_ready: 2', $this->backfillOutput);
+        $this->assertDatabaseCount('jobs', 0);
+        $this->assertDatabaseCount('site_photo_derivatives', 2);
+        $this->assertSame($readyPaths, $this->readyPaths($published));
+    }
+
+    private function backfill(array $options = []): int
+    {
+        $status = Artisan::call('site-photos:backfill-derivatives', $options + ['--company' => $this->company->id, '--limit' => 20]);
+        $this->backfillOutput = Artisan::output();
+
+        return $status;
+    }
+
+    private function historicalPhoto(?Project $project = null): int
+    {
+        config(['site_photos.derivatives_enabled' => false]);
+        try {
+            return $this->upload($project);
+        } finally {
+            config(['site_photos.derivatives_enabled' => true]);
+        }
+    }
+
+    private function agePending(int $id): void
+    {
+        DB::table('site_photo_derivatives')->where('site_photo_id', $id)->update(['updated_at' => now()->subMinutes(16)]);
+    }
+
+    private function failVariant(int $id, string $variant, string $code): void
+    {
+        DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', $variant)
+            ->update(['status' => 'failed', 'failure_code' => $code]);
+    }
+
+    private function backfillState(): array
+    {
+        $disk = Storage::disk('local');
+
+        return [
+            'photos' => DB::table('site_photos')->orderBy('id')->get()->all(),
+            'variants' => DB::table('site_photo_derivatives')->orderBy('id')->get()->all(),
+            'audit' => DB::table('activity_log')->orderBy('id')->get()->all(),
+            'jobs' => DB::table('jobs')->orderBy('id')->get()->all(),
+            'files' => array_map(fn ($file) => [$file, hash('sha256', $disk->get($file))], $disk->allFiles()),
+            'directories' => $disk->allDirectories(),
+        ];
     }
 
     private function actingCompany(): array

@@ -5,8 +5,10 @@ namespace App\Jobs;
 use App\Models\Company;
 use App\Models\SitePhoto;
 use App\Models\SitePhotoDerivative;
+use App\Services\SitePhotoDerivativeFiles;
 use App\Services\SitePhotoImageProcessor;
 use App\Support\Tenancy\TenantContext;
+use Closure;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\DatabaseQueue;
@@ -23,11 +25,6 @@ class GenerateSitePhotoDerivatives implements ShouldQueue
     use Queueable;
 
     private const DISK = 'local';
-
-    private const VARIANT_EDGES = [
-        SitePhotoDerivative::VARIANT_THUMBNAIL => 400,
-        SitePhotoDerivative::VARIANT_PREVIEW => 1600,
-    ];
 
     private const RETRYABLE = [
         'source_unreadable', 'storage_write_failed', 'storage_cleanup_failed',
@@ -54,11 +51,50 @@ class GenerateSitePhotoDerivatives implements ShouldQueue
         public readonly int $photoId,
         public readonly int $processingVersion,
         public readonly string $originalIdentity,
+        public readonly ?array $variants = null,
     ) {}
 
     public function backoff(): array
     {
         return [30, 120];
+    }
+
+    public static function forPhoto(SitePhoto $photo, ?array $variants = null): self
+    {
+        return new self($photo->company_id, $photo->project_id, $photo->id, SitePhotoDerivative::PROCESSING_VERSION, self::identity($photo), $variants);
+    }
+
+    public function displayName(): string
+    {
+        return self::class.":{$this->companyId}:{$this->projectId}:{$this->photoId}:{$this->processingVersion}";
+    }
+
+    public static function databaseQueue(): DatabaseQueue
+    {
+        $queue = Queue::connection('database');
+        if (! $queue instanceof DatabaseQueue || (int) config('queue.connections.database.retry_after') <= self::TIMEOUT) {
+            throw new RuntimeException('Unsafe site photo derivative queue configuration.');
+        }
+
+        return $queue;
+    }
+
+    public function dispatchAfterCommit(?Closure $onResult = null): void
+    {
+        DB::afterCommit(function () use ($onResult): void {
+            $queued = false;
+            try {
+                self::databaseQueue()->pushOn(self::QUEUE, $this);
+                $queued = true;
+            } catch (Throwable $exception) {
+                // The original is committed. Leave pending rows for reconciliation.
+                rescue(fn () => Log::warning('Site photo derivative dispatch failed.', [
+                    'company_id' => $this->companyId, 'project_id' => $this->projectId,
+                    'photo_id' => $this->photoId, 'failure' => $exception::class,
+                ]), report: false);
+            }
+            $onResult?->__invoke($queued);
+        });
     }
 
     /** Register one job per uploaded photo inside the original upload transaction. */
@@ -74,29 +110,14 @@ class GenerateSitePhotoDerivatives implements ShouldQueue
         }
 
         foreach ($photos as $photo) {
-            foreach (array_keys(self::VARIANT_EDGES) as $variant) {
+            foreach (array_keys(SitePhotoDerivativeFiles::EDGES) as $variant) {
                 $derivative = (new SitePhotoDerivative)->forceFill(['variant' => $variant]);
                 if ($photo->derivatives()->save($derivative) === false) {
                     throw new RuntimeException('Site photo derivative could not be queued for processing.');
                 }
             }
 
-            $job = new self($photo->company_id, $photo->project_id, $photo->id, SitePhotoDerivative::PROCESSING_VERSION, self::identity($photo));
-            DB::afterCommit(function () use ($job): void {
-                try {
-                    $queue = Queue::connection('database');
-                    if (! $queue instanceof DatabaseQueue || (int) config('queue.connections.database.retry_after') <= self::TIMEOUT) {
-                        throw new RuntimeException('Unsafe site photo derivative queue configuration.');
-                    }
-                    $queue->pushOn(self::QUEUE, $job);
-                } catch (Throwable $exception) {
-                    // The original is committed. Leave pending rows for reconciliation.
-                    rescue(fn () => Log::warning('Site photo derivative dispatch failed.', [
-                        'company_id' => $job->companyId, 'project_id' => $job->projectId,
-                        'photo_id' => $job->photoId, 'failure' => $exception::class,
-                    ]), report: false);
-                }
-            });
+            self::forPhoto($photo)->dispatchAfterCommit();
         }
     }
 
@@ -124,30 +145,30 @@ class GenerateSitePhotoDerivatives implements ShouldQueue
         }
         $disk = Storage::disk(self::DISK);
         $targets = $photo->derivatives()->where('processing_version', $this->processingVersion)
-            ->whereIn('variant', array_keys(self::VARIANT_EDGES))->get()
-            ->reject(fn (SitePhotoDerivative $row) => $row->status === SitePhotoDerivative::STATUS_FAILED || $this->ready($row));
+            ->whereIn('variant', $this->variants ?? array_keys(SitePhotoDerivativeFiles::EDGES))->get()
+            ->reject(fn (SitePhotoDerivative $row) => $row->status === SitePhotoDerivative::STATUS_FAILED || SitePhotoDerivativeFiles::ready($photo, $row));
         if ($targets->isEmpty()) {
             return;
         }
 
-        $directory = $this->directory();
+        $directory = SitePhotoDerivativeFiles::directory($photo, $this->processingVersion);
         $relativePaths = [];
         try {
             $original = $disk->path($photo->storage_path);
             if (! $disk->exists($photo->storage_path)) {
                 $results = array_fill_keys($targets->pluck('variant')->all(), ['failure_code' => 'source_missing']);
-            } elseif ($this->privatePath($photo->storage_path) === null) {
+            } elseif (SitePhotoDerivativeFiles::privatePath($photo->storage_path) === null) {
                 $results = array_fill_keys($targets->pluck('variant')->all(), ['failure_code' => 'source_unreadable']);
             } else {
                 $disk->makeDirectory($directory);
-                $destination = $this->privatePath($directory);
+                $destination = SitePhotoDerivativeFiles::privatePath($directory);
                 $results = $destination !== null
                     ? $processor->process($original, array_fill_keys($targets->pluck('variant')->all(), $destination))
                     : array_fill_keys($targets->pluck('variant')->all(), ['failure_code' => 'storage_write_failed']);
             }
 
             foreach ($results as $variant => $result) {
-                $path = $this->attemptPath($result['path'] ?? null);
+                $path = $this->attemptPath($directory, $result['path'] ?? null);
                 if ($path !== null) {
                     $relativePaths[$variant] = $path;
                 }
@@ -181,19 +202,24 @@ class GenerateSitePhotoDerivatives implements ShouldQueue
                 $retry = false;
                 foreach ($photo->derivatives()->where('processing_version', $this->processingVersion)
                     ->whereIn('variant', array_keys($results))->orderBy('id')->lockForUpdate()->get() as $row) {
-                    if ($this->ready($row)) {
+                    if (SitePhotoDerivativeFiles::ready($photo, $row)) {
                         continue;
                     }
                     $result = $results[$row->variant];
                     $path = $relativePaths[$row->variant] ?? null;
-                    if ($path !== null && $this->validOutput($row->variant, $path, $result)) {
-                        $row->forceFill([
-                            'disk' => self::DISK, 'path' => $path, 'mime_type' => 'image/webp',
-                            'size_bytes' => $result['size_bytes'], 'width' => $result['width'], 'height' => $result['height'],
-                            'status' => SitePhotoDerivative::STATUS_READY, 'failure_code' => null,
-                        ])->save();
+                    if ($path !== null && ($result['variant'] ?? null) === $row->variant
+                        && ($result['processing_version'] ?? null) === $this->processingVersion) {
+                        $candidate = clone $row;
+                        $candidate->forceFill([
+                            'size_bytes' => $result['size_bytes'] ?? null, 'width' => $result['width'] ?? null, 'height' => $result['height'] ?? null,
+                            'mime_type' => $result['mime_type'] ?? null,
+                            'path' => $path, 'disk' => self::DISK, 'status' => SitePhotoDerivative::STATUS_READY,
+                        ]);
+                        if (SitePhotoDerivativeFiles::ready($photo, $candidate)) {
+                            $candidate->forceFill(['failure_code' => null])->save();
 
-                        continue;
+                            continue;
+                        }
                     }
                     $code = $result['failure_code'] ?? 'output_validation_failed';
                     if (! in_array($code, self::FAILURE_CODES, true)) {
@@ -219,64 +245,27 @@ class GenerateSitePhotoDerivatives implements ShouldQueue
     {
         $photo = SitePhoto::query()->where('project_id', $this->projectId)->whereHas('project')
             ->when($lock, fn ($query) => $query->lockForUpdate())->find($this->photoId);
-        $prefix = "companies/{$this->companyId}/projects/{$this->projectId}/site-photos/";
-        if (! $photo || $photo->storage_disk !== self::DISK || ! preg_match('/\A[a-zA-Z0-9_-]+\.(?:jpg|png|webp)\z/', $photo->stored_filename)
-            || $photo->storage_path !== $prefix.$photo->stored_filename || ! hash_equals(self::identity($photo), $this->originalIdentity)) {
+        if (! $photo || SitePhotoDerivativeFiles::originalPath($photo) === null || ! hash_equals(self::identity($photo), $this->originalIdentity)) {
             return null;
         }
 
         return $photo;
     }
 
-    private static function identity(SitePhoto $photo): string
+    public static function identity(SitePhoto $photo): string
     {
         return hash('sha256', json_encode([
             $photo->storage_disk, $photo->storage_path, $photo->stored_filename, $photo->mime_type, $photo->file_size,
         ], JSON_THROW_ON_ERROR));
     }
 
-    private function directory(): string
-    {
-        return "companies/{$this->companyId}/projects/{$this->projectId}/site-photos/derivatives/{$this->photoId}/{$this->processingVersion}";
-    }
-
-    private function privatePath(string $relative): ?string
-    {
-        $disk = Storage::disk(self::DISK);
-        $root = realpath($disk->path(''));
-        $target = realpath($disk->path($relative));
-        $expected = rtrim($root ?: '', '/\\').DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $relative);
-
-        return $root !== false && $target === $expected ? $target : null;
-    }
-
-    private function attemptPath(?string $path): ?string
+    private function attemptPath(string $directory, ?string $path): ?string
     {
         if ($path === null || ! preg_match('/\A[0-9a-f]{32}\.webp\z/', basename($path))) {
             return null;
         }
-        $relative = $this->directory().'/'.basename($path);
+        $relative = $directory.'/'.basename($path);
 
-        return $this->privatePath($relative) === $path ? $relative : null;
-    }
-
-    private function ready(SitePhotoDerivative $row): bool
-    {
-        return $row->status === SitePhotoDerivative::STATUS_READY && $row->disk === self::DISK && $row->path !== null
-            && $this->validOutput($row->variant, $row->path, $row->attributesToArray());
-    }
-
-    private function validOutput(string $variant, string $path, array $result): bool
-    {
-        $disk = Storage::disk(self::DISK);
-        $edge = self::VARIANT_EDGES[$variant];
-        $fullPath = $disk->path($path);
-
-        return ($result['variant'] ?? null) === $variant && ($result['processing_version'] ?? null) === $this->processingVersion
-            && ($result['mime_type'] ?? null) === 'image/webp'
-            && ($result['size_bytes'] ?? 0) > 0 && ($result['width'] ?? 0) > 0 && ($result['height'] ?? 0) > 0
-            && max($result['width'], $result['height']) <= $edge
-            && $this->attemptPath(realpath($fullPath) ?: null) === $path
-            && $disk->size($path) === $result['size_bytes'];
+        return SitePhotoDerivativeFiles::privatePath($relative) === $path ? $relative : null;
     }
 }

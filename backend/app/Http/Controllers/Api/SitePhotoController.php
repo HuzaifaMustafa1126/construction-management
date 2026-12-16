@@ -15,6 +15,7 @@ use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Models\SitePhotoDerivative;
+use App\Services\SitePhotoDerivativeFiles;
 use App\Support\Tenancy\TenantContext;
 use Closure;
 use Illuminate\Database\QueryException;
@@ -35,11 +36,6 @@ use Throwable;
 class SitePhotoController extends Controller
 {
     private const DISK = 'local';
-
-    private const DERIVATIVE_EDGES = [
-        SitePhotoDerivative::VARIANT_THUMBNAIL => 400,
-        SitePhotoDerivative::VARIANT_PREVIEW => 1600,
-    ];
 
     public function index(ListSitePhotosRequest $request, TenantContext $tenant, int $id): JsonResponse
     {
@@ -160,7 +156,7 @@ class SitePhotoController extends Controller
 
     public function variantFile(Request $request, TenantContext $tenant, int $id, int $photoId, string $variant)
     {
-        if (! isset(self::DERIVATIVE_EDGES[$variant])) {
+        if (! isset(SitePhotoDerivativeFiles::EDGES[$variant])) {
             return $this->notFound();
         }
         $photo = $this->photoForFile($request, $tenant, $id, $photoId);
@@ -169,7 +165,7 @@ class SitePhotoController extends Controller
         }
 
         $derivative = $this->findDerivative($photo, $variant);
-        if ($derivative && $this->validDerivative($photo, $derivative)) {
+        if ($derivative && SitePhotoDerivativeFiles::ready($photo, $derivative)) {
             $stream = $this->openFile($photo, $derivative->path);
             if (is_resource($stream)) {
                 $size = fstat($stream)['size'] ?? null;
@@ -208,29 +204,6 @@ class SitePhotoController extends Controller
 
             throw $exception;
         }
-    }
-
-    private function validDerivative(SitePhoto $photo, SitePhotoDerivative $derivative): bool
-    {
-        $edge = self::DERIVATIVE_EDGES[$derivative->variant];
-        $directory = "companies/{$photo->company_id}/projects/{$photo->project_id}/site-photos/derivatives/{$photo->id}/{$derivative->processing_version}/";
-        if ($derivative->disk !== self::DISK || $derivative->mime_type !== 'image/webp'
-            || $derivative->size_bytes < 1 || min($derivative->width, $derivative->height) < 1
-            || max($derivative->width, $derivative->height) > $edge || ! is_string($derivative->path)
-            || ! preg_match('~\A'.preg_quote($directory, '~').'[0-9a-f]{32}\.webp\z~', $derivative->path)) {
-            return false;
-        }
-
-        $disk = Storage::disk(self::DISK);
-        $root = realpath($disk->path(''));
-        $file = realpath($disk->path($derivative->path));
-        if ($root === false || $file !== rtrim($root, '/\\').DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $derivative->path)
-            || ! is_file($file) || ! is_readable($file)) {
-            return false;
-        }
-        $header = @getimagesize($file);
-
-        return $header !== false && [$header[0], $header[1], $header[2]] === [$derivative->width, $derivative->height, IMAGETYPE_WEBP];
     }
 
     private function originalFile(SitePhoto $photo, bool $fallback = false)

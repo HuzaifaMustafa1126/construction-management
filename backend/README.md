@@ -423,9 +423,35 @@ retry after reservation expiry, shared storage and available memory in the
 deployment environment before unattended activation. Laravel's PHP timeout
 requires PCNTL, which this Windows runtime lacks.
 
-Pending rows can outlive a failed or missed dispatch or a crashed worker.
-Failed variants can be regenerated after their underlying cause is corrected.
-The planned reconciliation command should retry stale pending records and
-clean unreferenced files within the derivative namespace after a grace period.
-It must check the database writer before deleting any file and retain a file
-when its reference or commit outcome cannot be established.
+### Bounded backfill and recovery
+
+After applying the derivative migration, inspect a single active company with
+`php artisan site-photos:backfill-derivatives --company=1 --limit=100 --dry-run`.
+Dry-run works with generation disabled. Write mode also requires the feature
+flag, the database jobs table, and a verified worker with the capabilities and
+supervision described above. Both modes require a company and a scan limit
+from 1 to 500. Use `--project=10` to narrow scope within that company,
+`--batch-size=25` to change the page size within 1 to 100, and
+`--after-id=<resume cursor>` to continue in ascending photo ID order. The limit
+counts examined photos, including skips. Exit codes are 0 for a completed
+scan, 1 for a prerequisite or processing failure, and 2 for invalid input.
+
+Missing, older, or unusable variants can be prepared independently. A pending
+variant must be at least 15 minutes old, or older when the configured
+reservation and retry budget requires it. Any outstanding job for the photo,
+including delayed, reserved, or expired-reservation jobs, blocks preparation.
+The command reads queue identity metadata without deserializing job objects.
+Legacy or malformed payloads and a dedicated queue over 1,000 rows make
+unmatched work uncertain. Drain or investigate the queue before retrying.
+Use `--retry-failed` for recognized transient storage or source-read failures.
+Permanent input failures, unknown codes, and worker capability failures require
+separate operator review.
+
+Dispatch occurs after commit. Pending rows can outlive failed or missed
+dispatch, and duplicates remain possible across the commit-to-dispatch
+boundary. The worker validates and publishes only the requested variants.
+An enclosing transaction rollback can leave an attempt-owned original outside
+the upload controller's cleanup boundary. Backfill leaves originals and
+historical derivative files in place. Future derivative cleanup must verify
+references on the database writer and establish attempt ownership and worker
+inactivity before removing any unreferenced file.
