@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 class SitePhotoDerivativeJobsTest extends TestCase
@@ -480,6 +481,113 @@ class SitePhotoDerivativeJobsTest extends TestCase
         $this->assertDatabaseCount('jobs', 0);
         $this->assertDatabaseCount('site_photo_derivatives', 2);
         $this->assertSame($readyPaths, $this->readyPaths($published));
+    }
+
+    public function test_reconciliation_classifies_files_and_retained_references_without_mutating_state(): void
+    {
+        $id = $this->upload();
+        $this->work();
+        $historical = $this->upload();
+        $this->work();
+        $this->withinCompany($this->company, fn () => SitePhoto::findOrFail($historical)->delete());
+        $disk = Storage::disk('local');
+        $files = DB::table('site_photo_derivatives')->where('site_photo_id', $id)->pluck('path', 'variant');
+        DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', 'thumbnail')->update(['status' => 'pending']);
+        DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', 'preview')->update(['status' => 'failed']);
+        $prefix = dirname($files['thumbnail']);
+        $this->orphanOutput($prefix, 'a', false);
+        $this->orphanOutput($prefix, 'b', true);
+        $disk->put($prefix.'/unexpected.txt', 'synthetic');
+        config(['site_photos.derivatives_enabled' => false]);
+        $before = $this->backfillState();
+        $this->assertSame(0, Artisan::call('site-photos:reconcile-derivatives', ['--company' => $this->company->id, '--limit' => 20]));
+        $output = Artisan::output();
+        foreach (['Referenced invalid: 2', 'Retained historical: 2', 'Recently unreferenced: 1', 'Stale orphan candidates: 1', 'Unsafe or unknown: 1', 'Files deleted: 0'] as $line) {
+            $this->assertStringContainsString($line, $output);
+        }
+        $this->assertEquals($before, $this->backfillState());
+        $this->assertFalse(app(TenantContext::class)->hasCompany());
+
+        DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', 'preview')
+            ->update(['path' => $prefix.'/'.str_repeat('f', 32).'.webp']);
+        DB::table('site_photo_derivatives')->where('site_photo_id', $id)->where('variant', 'thumbnail')->update(['status' => 'ready']);
+        DB::table('site_photo_derivatives')->where('site_photo_id', $historical)->update(['processing_version' => 0]);
+        $this->artisan('site-photos:reconcile-derivatives', ['--company' => $this->company->id, '--limit' => 20])
+            ->expectsOutput('Referenced usable: 1')->expectsOutput('Missing referenced files: 1')->assertSuccessful();
+    }
+
+    public function test_reconciliation_respects_scope_limits_resume_and_outstanding_jobs(): void
+    {
+        $id = $this->upload();
+        $next = $this->historicalPhoto();
+        [, $other] = $this->actingCompany();
+        $base = ['--company' => $this->company->id, '--limit' => 1];
+        foreach ([['--company' => null], ['--company' => 99999], ['--project' => $other->id], ['--limit' => 501]] as $invalid) {
+            $this->artisan('site-photos:reconcile-derivatives', $invalid + $base)->assertExitCode(2);
+        }
+        $root = "companies/{$this->company->id}/projects/{$this->project->id}/site-photos/derivatives";
+        $this->orphanOutput("$root/$id/1", 'a', true);
+        DB::table('jobs')->update(['available_at' => time() + 120]);
+        foreach ([null, time() - 100] as $reserved) {
+            DB::table('jobs')->update(['reserved_at' => $reserved]);
+            $this->artisan('site-photos:reconcile-derivatives', $base)->expectsOutput('Potentially active: 1')
+                ->expectsOutput("Resume cursor: $id")->expectsOutput('Scope exhausted: no')->assertSuccessful();
+        }
+        DB::table('jobs')->update(['payload' => 'unverifiable']);
+        $this->orphanOutput("$root/$next/1", 'b', true);
+        $this->artisan('site-photos:reconcile-derivatives', $base + ['--after-id' => $id])
+            ->expectsOutput('Potentially active: 1')->expectsOutput("Resume cursor: $next")->expectsOutput('Scope exhausted: yes')->assertSuccessful();
+        $this->artisan('site-photos:reconcile-derivatives', $base + ['--entry-limit' => 1])
+            ->expectsOutput('Entries inspected: 1')->expectsOutput('Resume cursor: 0')
+            ->expectsOutput("Directory not fully inspected: photo $id")->assertSuccessful();
+
+        $absent = 999999;
+        $this->orphanOutput("$root/$absent/1", 'c', true);
+        DB::table('jobs')->delete();
+        $this->artisan('site-photos:reconcile-derivatives', $base + ['--project' => $this->project->id, '--directory-photo' => $absent])
+            ->expectsOutput('Metadata rows inspected: 0')->expectsOutput('Stale orphan candidates: 1')->assertSuccessful();
+        Schema::drop('site_photo_derivatives');
+        $this->artisan('site-photos:reconcile-derivatives', $base)->assertExitCode(1);
+    }
+
+    public function test_reconciliation_never_traverses_a_linked_version_directory(): void
+    {
+        $id = $this->historicalPhoto();
+        $disk = Storage::disk('local');
+        $root = "companies/{$this->company->id}/projects/{$this->project->id}/site-photos/derivatives/$id";
+        $this->orphanOutput('isolated-outside', 'a', true);
+        $disk->makeDirectory($root);
+        $link = $disk->path("$root/1");
+        $target = $disk->path('isolated-outside');
+        if (PHP_OS_FAMILY === 'Windows') {
+            $process = new Process([
+                'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                'New-Item -ItemType Junction -Path $env:S577_LINK -Target $env:S577_TARGET -ErrorAction Stop | Out-Null',
+            ], env: ['S577_LINK' => $link, 'S577_TARGET' => $target]);
+            $created = $process->run() === 0;
+        } else {
+            $created = @symlink($target, $link);
+        }
+        if (! $created) {
+            $this->markTestSkipped('This process could not create a filesystem link.');
+        }
+        try {
+            $this->artisan('site-photos:reconcile-derivatives', ['--company' => $this->company->id, '--limit' => 1])
+                ->expectsOutput('Derivative files inspected: 0')->expectsOutput('Unsafe or unknown: 1')->assertSuccessful();
+        } finally {
+            PHP_OS_FAMILY === 'Windows' ? rmdir($link) : unlink($link);
+        }
+        $disk->assertExists('isolated-outside/'.str_repeat('a', 32).'.webp');
+    }
+
+    private function orphanOutput(string $directory, string $name, bool $old): void
+    {
+        $disk = Storage::disk('local');
+        $path = $directory.'/'.str_repeat($name, 32).'.webp';
+        $disk->put($path, 'synthetic attempt output');
+        if ($old) {
+            touch($disk->path($path), time() - 7200);
+        }
     }
 
     private function backfill(array $options = []): int

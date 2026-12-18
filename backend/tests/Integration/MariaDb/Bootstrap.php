@@ -25,6 +25,12 @@ function bootstrapMariaDb(string $directory): array
         'CACHE_STORE' => 'array',
         'SESSION_DRIVER' => 'array',
         'QUEUE_CONNECTION' => 'sync',
+        'DB_QUEUE_CONNECTION' => 'mysql',
+        'DB_QUEUE_TABLE' => 'jobs',
+        'DB_QUEUE_RETRY_AFTER' => '90',
+        'ACTIVITY_LOGGER_ENABLED' => 'true',
+        'ACTIVITY_LOGGER_DB_CONNECTION' => 'mysql',
+        'SITE_PHOTO_DERIVATIVES_ENABLED' => 'false',
         'MAIL_MAILER' => 'array',
         'FILESYSTEM_DISK' => 'local',
         'APP_DEBUG' => 'false',
@@ -47,6 +53,9 @@ function bootstrapMariaDb(string $directory): array
         || $db->getDatabaseName() !== $schema || $db->getConfig('host') !== '127.0.0.1'
         || (int) $db->getConfig('port') !== 3306 || $db->getConfig('url') || $db->getConfig('unix_socket')
         || $db->getConfig('read') || $db->getConfig('write') || (new Activity)->getConnection() !== $db
+        || config('queue.connections.database.connection') !== 'mysql'
+        || config('queue.connections.database.table') !== 'jobs'
+        || config('queue.connections.database.retry_after') !== 90
         || config('filesystems.default') !== 'local'
         || config('filesystems.disks.local.root') !== storage_path('app/private')
         || config('filesystems.disks.public.root') !== storage_path('app/public')
@@ -55,6 +64,10 @@ function bootstrapMariaDb(string $directory): array
     }
 
     $server = $db->selectOne('SELECT DATABASE() AS db, VERSION() AS version, CONNECTION_ID() AS cid, @@datadir AS datadir');
+    $writer = $db->selectOne('SELECT DATABASE() AS db, CONNECTION_ID() AS cid', [], false);
+    if ($writer->db !== $schema || $writer->cid !== $server->cid || config('cache.default') !== 'array' || config('session.driver') !== 'array' || ! config('activitylog.enabled')) {
+        throw new RuntimeException('Reader, writer or isolated services failed verification.');
+    }
     $expectedData = realpath((string) getenv('S5_XAMPP_DATA_DIR'));
     $resolvedData = realpath($server->datadir);
     if ($server->db !== $schema || ! str_contains($server->version, 'MariaDB') || ! $expectedData || ! $resolvedData
@@ -66,9 +79,14 @@ function bootstrapMariaDb(string $directory): array
     $expected = array_map(fn ($path) => basename($path, '.php'), glob('database/migrations/*.php'));
     sort($expected);
     $engines = $db->select("SELECT DISTINCT ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'");
-    if (count($expected) !== 49 || $actual !== $expected || array_column($engines, 'engine') !== ['InnoDB']) {
-        throw new RuntimeException('Expected the complete 49-migration InnoDB testing schema.');
+    if (count($expected) !== 50 || $actual !== $expected || array_column($engines, 'engine') !== ['InnoDB']) {
+        throw new RuntimeException('Expected the complete 50-migration InnoDB testing schema.');
     }
 
     return [$app, $db, $server];
+}
+
+function workerPhp(): array
+{
+    return getenv('S5_MARIADB_GD') === '1' ? [PHP_BINARY, '-d', 'extension=gd'] : [PHP_BINARY];
 }

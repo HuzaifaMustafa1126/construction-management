@@ -73,6 +73,12 @@ function runWorker($app, $db, $server, $prefix, $side): void
             }
         });
     }
+    if (isset($job['derivative_operation'])) {
+        require_once __DIR__.'/DerivativeWorker.php';
+        runDerivativeWorker($app, $db, $server, $prefix, $side, $job);
+
+        return;
+    }
     $req = Request::create($job['url'], $job['method'], [], [], [], [
         'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer '.$job['token'],
     ], json_encode((object) $job['payload']));
@@ -106,7 +112,7 @@ function runWorker($app, $db, $server, $prefix, $side): void
     $kernel->terminate($req, $response);
 }
 
-function runPair($name, $a, $b = null)
+function runPair($name, $a, $b = null, ?Closure $whileWaiting = null)
 {
     global $dir, $db, $currentCase;
     $currentCase = $name;
@@ -119,13 +125,29 @@ function runPair($name, $a, $b = null)
             $job['token'] = $job['alternate_token'];
         } unset($job['alternate_token']);
         file_put_contents($prefix.$side.'.job', json_encode($job));
-        $children[$side] = proc_open([PHP_BINARY, __DIR__.'/run.php', 'worker', $prefix, $side], [0 => ['pipe', 'r'], 1 => ['file', $prefix.$side.'.out', 'w'], 2 => ['file', $prefix.$side.'.err', 'w']], $pipes, null, null, ['bypass_shell' => true]);
+        $children[$side] = proc_open([...workerPhp(), __DIR__.'/run.php', 'worker', $prefix, $side], [0 => ['pipe', 'r'], 1 => ['file', $prefix.$side.'.out', 'w'], 2 => ['file', $prefix.$side.'.err', 'w']], $pipes, null, null, ['bypass_shell' => true]);
         check(is_resource($children[$side]), 'Worker process could not be launched.');
         fclose($pipes[0]);
     };
     try {
         if ($b === null) {
             $start('S');
+        } elseif ($a['pause_generated'] ?? false) {
+            $start('A');
+            waitFor(fn () => ready($prefix.'A.generated'), "$name generated before publication");
+            $whileWaiting?->__invoke($prefix);
+            $start('B');
+            waitFor(fn () => ready($prefix.'B.result'), "$name B completed before publication");
+            if ($a['interrupt'] ?? false) {
+                $pid = proc_get_status($children['A'])['pid'];
+                check(proc_terminate($children['A']), 'Terminate owned paused worker.');
+                waitFor(fn () => ! proc_get_status($children['A'])['running'], 'Owned worker terminated', 5);
+                file_put_contents($prefix.'A.result', json_encode(['status' => 499, 'pid' => $pid,
+                    'cid' => (int) file_get_contents($prefix.'A.connection'), 'outputs' => json_decode(file_get_contents($prefix.'A.generated'), true)]));
+            } else {
+                file_put_contents($prefix.'.release', '1');
+                file_put_contents($prefix.'.continue', '1');
+            }
         } else {
             $dateGate = in_array($a['verb'], ['insert into', 'update'], true);
             $start('A');
@@ -149,6 +171,7 @@ function runPair($name, $a, $b = null)
             }
             waitFor(fn () => $db->selectOne('SELECT 1 AS waiting FROM information_schema.INNODB_LOCK_WAITS w JOIN information_schema.INNODB_TRX r ON r.trx_id=w.requesting_trx_id JOIN information_schema.INNODB_TRX b ON b.trx_id=w.blocking_trx_id WHERE r.trx_mysql_thread_id=? AND b.trx_mysql_thread_id=?', [$bid, $aid]), "$name actual InnoDB wait");
             file_put_contents($prefix.'.observed-lock', json_encode(['holder' => $aid, 'waiter' => $bid]));
+            $whileWaiting?->__invoke($prefix);
             file_put_contents($prefix.'.release', '1');
         }
         $result = [];
@@ -156,9 +179,13 @@ function runPair($name, $a, $b = null)
             waitFor(fn () => ready($prefix.$side.'.result'), "$name $side response");
             $result[] = json_decode(file_get_contents($prefix.$side.'.result'), true);
         }
+        if ($a['pause_generated'] ?? false) {
+            check($result[0]['cid'] !== $result[1]['cid'], "$name independent process connections");
+        }
 
         return $result;
     } finally {
+        file_put_contents($prefix.'.continue', '1');
         file_put_contents($prefix.'.allowA', '1');
         file_put_contents($prefix.'.allowB', '1');
         file_put_contents($prefix.'.release', '1');

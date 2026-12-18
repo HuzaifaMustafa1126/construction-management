@@ -455,3 +455,40 @@ the upload controller's cleanup boundary. Backfill leaves originals and
 historical derivative files in place. Future derivative cleanup must verify
 references on the database writer and establish attempt ownership and worker
 inactivity before removing any unreferenced file.
+
+### Read-only derivative reconciliation
+
+```text
+php artisan site-photos:reconcile-derivatives --company=1 --limit=100 [--project=10] [--batch-size=25] [--after-id=0] [--entry-limit=1000]
+```
+
+Reconciliation inspects files and references. Backfill prepares and queues
+generation. Reconciliation requires migration 50 and works while generation
+is disabled. It scans up to 500 photo directories by ascending photo ID,
+including soft-deleted photos, and up to 10,000 filesystem entries per run.
+Version directories and unexpected entries consume the entry budget.
+Resume after the last fully inspected photo. When a directory is partial,
+raise the bounded entry limit or inspect it separately. With a project,
+`--directory-photo=ID` inspects one known directory even if its photo row
+is absent. The regular scan does not enumerate unknown photo IDs on disk.
+
+The writer establishes references regardless of state or version. File
+classifications distinguish usable ready files, invalid references, retained
+historical files, recent unreferenced outputs, potentially active outputs,
+stale candidates, and unsafe entries. Missing references and invalid metadata
+are separate row counters. For live photos, use a scoped backfill dry-run to
+assess whether a missing or invalid derivative can be recovered. Soft-deleted
+photos retain their files. Unknown queue state blocks stale classification.
+The reporting age is at least one hour and grows with the configured
+reservation and retry budget. Timestamp age and an absent queue row cannot
+establish worker inactivity. Exit codes are 0 for inspection results
+including reported partial scans, 1 for a failed prerequisite or inspection,
+and 2 for invalid input.
+
+Physical cleanup requires separate authorization, bounded scope, canonical
+path checks, and verified worker exclusion. Pause and drain live, reserved,
+and restarting workers or use a shared exclusion mechanism that also governs
+publication. Under that exclusion, recheck references on the writer,
+including historical and deleted-photo rows, immediately before removal.
+Leave files with uncertain ownership or commit outcomes in place. A row lock
+alone cannot protect attempt files created outside the publication transaction.

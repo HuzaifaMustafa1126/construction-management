@@ -8,6 +8,7 @@ use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Models\SitePhotoDerivative;
 use App\Services\SitePhotoDerivativeFiles;
+use App\Services\SitePhotoDerivativeQueue;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Console\Command;
 use Illuminate\Queue\DatabaseQueue;
@@ -29,8 +30,6 @@ class BackfillSitePhotoDerivatives extends Command
         {--retry-failed : Retry recognized transient failures}';
 
     protected $description = 'Prepare bounded site photo derivative backfill and recover abandoned pending work';
-
-    private const MAX_QUEUE_ROWS = 1000;
 
     private const TRANSIENT = ['source_unreadable', 'storage_write_failed', 'storage_cleanup_failed'];
 
@@ -240,7 +239,7 @@ class BackfillSitePhotoDerivatives extends Command
                 $reasons[] = $reason;
             }
         }
-        if ($variants !== [] && ($queueReason = $this->outstandingWork($photo, $queue)) !== null) {
+        if ($variants !== [] && ($queueReason = SitePhotoDerivativeQueue::outstandingWork($photo->company_id, $photo->project_id, $photo->id, $queue)) !== null) {
             return ['variants' => [], 'reasons' => [...$reasons, $queueReason]];
         }
 
@@ -268,38 +267,5 @@ class BackfillSitePhotoDerivatives extends Command
         }
 
         return SitePhotoDerivativeFiles::ready($photo, $row) ? 'valid_ready' : null;
-    }
-
-    private function outstandingWork(SitePhoto $photo, ?DatabaseQueue $queue): ?string
-    {
-        if ($queue === null) {
-            return 'queue_state_uncertain';
-        }
-        try {
-            $rows = $queue->getDatabase()->table(config('queue.connections.database.table'))->useWritePdo()
-                ->where('queue', GenerateSitePhotoDerivatives::QUEUE)->orderBy('id')->limit(self::MAX_QUEUE_ROWS + 1)->pluck('payload');
-        } catch (Throwable) {
-            return 'queue_state_uncertain';
-        }
-        if ($rows->count() > self::MAX_QUEUE_ROWS) {
-            return 'queue_state_uncertain';
-        }
-        $type = GenerateSitePhotoDerivatives::class;
-        $pattern = '~\A'.preg_quote($type, '~').':([1-9][0-9]*):([1-9][0-9]*):([1-9][0-9]*):([1-9][0-9]*)\z~';
-        $uncertain = false;
-        foreach ($rows as $payload) {
-            $data = json_decode($payload, true, 16);
-            $name = $data['displayName'] ?? null;
-            if (($data['data']['commandName'] ?? null) !== $type || ! is_string($name) || ! preg_match($pattern, $name, $parts)) {
-                $uncertain = true;
-
-                continue;
-            }
-            if ([$parts[1], $parts[2], $parts[3]] === [(string) $photo->company_id, (string) $photo->project_id, (string) $photo->id]) {
-                return 'outstanding_job';
-            }
-        }
-
-        return $uncertain ? 'queue_state_uncertain' : null;
     }
 }

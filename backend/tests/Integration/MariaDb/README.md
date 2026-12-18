@@ -1,10 +1,10 @@
 # Daily report MariaDB regression suite
 
-The CLI suite replays report and photo HTTP requests through the Laravel kernel with independent PHP workers. It covers 36 workflow and photo, 9 activity, 13 material, 8 workforce, and 13 aggregate contention cases (79 total). It is outside the default PHPUnit test suites.
+The CLI suite replays report and photo HTTP requests through the Laravel kernel with independent PHP workers. It covers 36 workflow and photo, 9 activity, 13 material, 8 workforce, and 13 aggregate contention cases (79 original cases), plus 24 derivative scenarios. It is outside the default PHPUnit test suites.
 
 ## Local execution
 
-Run from the backend checkout with PHP CLI, PDO MySQL, and process creation enabled. Use a running local XAMPP MariaDB instance on loopback port 3306. Use the existing `construction_management_s5_testing` schema with all 49 repository migrations already applied and InnoDB tables. The supplied test account must be able to create test fixtures and query InnoDB transaction and lock-wait metadata. Use an authorized local test login. Supply its password through the process environment if required.
+Run from the backend checkout with PHP CLI, PDO MySQL, and process creation enabled. Use a running local XAMPP MariaDB instance on loopback port 3306. Use the existing `construction_management_s5_testing` schema with all 50 repository migrations already applied, including `2026_12_16_090000_create_site_photo_derivatives_table`, and InnoDB tables. The supplied test account must be able to create test fixtures and query InnoDB transaction and lock-wait metadata. Use an authorized local test login. Supply its password through the process environment if required.
 
 PowerShell example:
 
@@ -17,10 +17,11 @@ $env:DB_HOST = '127.0.0.1'
 $env:DB_PORT = '3306'
 $env:DB_USERNAME = '<local test username>'
 $env:S5_XAMPP_DATA_DIR = '<absolute path to xampp/mysql/data>'
-php tests/Integration/MariaDb/run.php all
+$env:S5_MARIADB_GD = '1' # XAMPP PHP when GD is disabled in php.ini
+php -d extension=gd tests/Integration/MariaDb/run.php all
 ```
 
-Replace `all` with `workflow`, `activities`, `materials`, `workforce`, or `aggregate` for an individual group. Export `DB_PASSWORD` separately if needed. The suite bypasses the workspace environment file and refuses cached configuration, schema or server mismatches, alternate connection URLs, socket and read/write overrides, unexpected migrations, and a mismatched activity-log connection. It uses a distinct temporary directory for worker synchronization and all local disks and an in-memory rate-limit cache.
+Replace `all` with `workflow`, `activities`, `materials`, `workforce`, `aggregate`, or `derivatives` for an individual group. When GD is already enabled in php.ini, omit S5_MARIADB_GD and the -d extension flag. Export `DB_PASSWORD` separately if needed. The suite bypasses the workspace environment file and refuses cached configuration, schema or server mismatches, alternate connection URLs, socket and read/write overrides, unexpected migrations, and a mismatched activity-log connection. It uses a distinct temporary directory for worker synchronization and all local disks and an in-memory rate-limit cache.
 
 ## Coordination and results
 
@@ -35,3 +36,11 @@ If a guard fails, inspect the resolved schema, connection settings, migration st
 ## Adding scenarios
 
 Add cases to the scenario file for the nearest feature. Reuse the shared runner, structured fixtures, and database hash checks. Give both requests precise SQL targets, assert their HTTP and persisted outcomes and audit events, then emit the scenario result. Exercise both meaningful orderings and keep sequential setup or verification requests out of contention totals. Keep fixture credentials, worker diagnostics, and raw evidence outside the repository.
+
+## Derivative concurrency and queue worker
+
+The derivatives group requires a vacant dedicated site-photos database queue. It uses process-local activation only after the normal database guard, synthetic PNG originals, and a shared temporary private disk. The parent verifies the exact reader and writer identity and pins the database queue to the guarded MySQL connection and jobs table. The worker verifies the sole queued job identity before running queue:work --once on the dedicated queue. The fixture identities are random and disposable. Successful runs remove only their derivative rows, queue entries and disposable API tokens. Original synthetic photos and committed workflow evidence remain in the test schema; diagnostic files remain under the run's temporary directory, as for the original groups.
+
+The SQL barrier pauses after the real parent photo lock and confirms the holder/waiter pair before releasing it. The processor wrapper verifies GD executes outside a transaction. Independent processing barriers pause after the real processor has generated files. These cases are reported with lock_wait_verified=false, including an actual interruption before publication. Sequential retry and queue worker cases also have this flag. Connection IDs and file hashes are emitted with each scenario. Retry failure injection is test-only and manual retry timing is not queue scheduling evidence.
+
+Windows XAMPP PHP lacks PCNTL. A production supervisor must own its worker process tree and enforce an execution deadline plus termination grace below the 90-second database reservation window (job timeout 30 seconds, three attempts and backoff 30/120 seconds). A controlled temporary PHP process tree was successfully terminated with taskkill /PID <owned-parent> /T /F followed by a controlled restart. The test requires sufficient local process inspection and termination rights. Do not terminate workers by executable name. No service or startup task is installed by this suite, and production activation requires separately configured and verified ongoing supervision.
