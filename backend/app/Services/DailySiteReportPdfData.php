@@ -109,12 +109,12 @@ class DailySiteReportPdfData
         if ($actor->can('viewAny', [Task::class, $report->project])) {
             $activityFields[] = 'task_title_snapshot';
         }
-        $data['activities'] = $report->activities()->useWritePdo()->get($activityFields)
+        $data['activities'] = $report->activities()->useWritePdo()->orderBy('id')->get($activityFields)
             ->map(fn ($activity) => $activity->only($activityFields))->all();
 
         if (DailySiteReportMaterialService::canAccess($actor)) {
             $materialFields = ['material_name_snapshot', 'quantity', 'unit_snapshot', 'notes'];
-            $data['materials'] = $report->materials()->useWritePdo()->get($materialFields)
+            $data['materials'] = $report->materials()->useWritePdo()->orderBy('id')->get($materialFields)
                 ->map(fn ($material) => $material->only($materialFields))->all();
         }
 

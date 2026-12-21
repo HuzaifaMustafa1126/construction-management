@@ -530,3 +530,36 @@ publication. Under that exclusion, recheck references on the writer,
 including historical and deleted-photo rows, immediately before removal.
 Leave files with uncertain ownership or commit outcomes in place. A row lock
 alone cannot protect attempt files created outside the publication transaction.
+
+### Daily site report PDF delivery
+
+`GET /api/v1/projects/{id}/daily-reports/{reportId}/pdf` uses the authenticated
+tenant and effective report permissions. Both `DAILY_REPORT_PDF_ENABLED` and
+`DAILY_REPORT_PDF_RUNTIME_VERIFIED` default to false. Set neither until deployment
+supervision and workload acceptance are complete. On a web runtime, configure
+`DAILY_REPORT_PDF_PHP_BINARY` with the trusted absolute CLI PHP executable;
+the CLI must provide GD JPEG/PNG/WebP, Fileinfo and EXIF. The test-only GD option
+is process-local.
+
+The request captures an authorized snapshot on the database writer and releases
+the read transaction before image preparation and rendering. A private CLI child
+receives only the authorized projection and source metadata through an attempt-owned
+manifest. It runs image normalization, Blade and Dompdf without database queries.
+The parent supervises its process handle with a monotonic deadline, samples the
+workspace size, and terminates and waits for the child before cleanup. The child
+cannot start subprocesses through the disabled PHP process execution functions.
+PHP's child memory limit covers PHP-managed memory, including PDF output. Native
+GD and process working-set limits require an independently verified OS supervisor.
+The parent database reads, cleanup and response delivery are cooperative boundaries;
+the child deadline is actively supervised. Workspace samples are not instantaneous
+filesystem quotas. These distinctions must be considered in S5.8.6 acceptance.
+
+The private filesystem lock allows one export at a time among processes sharing
+the same storage root and supports OS release on normal process exit or crash.
+The authenticated tenant/actor limiter allows five requests per minute. Multiple
+hosts with separate storage roots require deployment-wide workload supervision.
+The parent checks the complete authorized projection and relevant photo metadata
+again after rendering and before creating the bounded-byte response. Publication
+or permission changes at that point discard the document. This is a point-in-time
+delivery check; previously downloaded documents remain with their recipients.
+The workspace is removed before returning the PDF bytes, including on failures.

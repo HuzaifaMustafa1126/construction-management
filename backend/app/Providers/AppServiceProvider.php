@@ -63,6 +63,8 @@ class AppServiceProvider extends ServiceProvider
             ->by('staff-invitations-inspect:'.$request->ip()));
         RateLimiter::for('staff-invitations-accept', fn ($request) => Limit::perMinute(5)
             ->by('staff-invitations-accept:'.$request->ip()));
+        RateLimiter::for('daily-site-report-pdf', fn ($request) => Limit::perMinute(config('daily_site_report_pdf.rate_per_minute'))
+            ->by('daily-site-report-pdf:'.$request->user()?->company_id.':'.$request->user()?->id));
 
         Relation::morphMap(['task' => Task::class]);
 

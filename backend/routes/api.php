@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\CompanyController;
 use App\Http\Controllers\Api\CompanyRegistrationController;
 use App\Http\Controllers\Api\DailySiteReportCollectionController;
 use App\Http\Controllers\Api\DailySiteReportController;
+use App\Http\Controllers\Api\DailySiteReportPdfController;
 use App\Http\Controllers\Api\DepartmentController;
 use App\Http\Controllers\Api\InventoryCollectionController;
 use App\Http\Controllers\Api\InventoryReportController;
@@ -211,6 +212,8 @@ Route::prefix('v1')->group(function () {
                 Route::get('/projects/{id}/daily-reports', [DailySiteReportController::class, 'index']);
                 Route::post('/projects/{id}/daily-reports', [DailySiteReportController::class, 'store']);
                 Route::get('/projects/{id}/daily-reports/{reportId}', [DailySiteReportController::class, 'show']);
+                Route::get('/projects/{id}/daily-reports/{reportId}/pdf', DailySiteReportPdfController::class)
+                    ->whereNumber(['id', 'reportId'])->middleware('throttle:daily-site-report-pdf');
                 Route::get('/projects/{id}/daily-reports/{reportId}/history', [DailySiteReportController::class, 'history']);
                 Route::match(['put', 'patch'], '/projects/{id}/daily-reports/{reportId}', [DailySiteReportController::class, 'update']);
                 Route::post('/projects/{id}/daily-reports/{reportId}/submit', [DailySiteReportController::class, 'submit']);

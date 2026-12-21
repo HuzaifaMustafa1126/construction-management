@@ -1,8 +1,12 @@
 <?php
 
 return [
-    // Provisional delivery budgets. Image, workspace, memory and process
-    // deadlines require enforcement and benchmarking in subsequent increments.
+    'enabled' => env('DAILY_REPORT_PDF_ENABLED', false),
+    // Native-process memory and host supervision require deployment acceptance.
+    'runtime_verified' => env('DAILY_REPORT_PDF_RUNTIME_VERIFIED', false),
+    'php_binary' => env('DAILY_REPORT_PDF_PHP_BINARY', PHP_SAPI === 'cli' ? PHP_BINARY : null),
+    'load_gd' => false,
+    'rate_per_minute' => 5,
     'limits' => [
         'photos' => 20,
         'embedded_image_edge' => 1600,

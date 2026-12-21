@@ -38,6 +38,25 @@ final class DailySiteReportPdfWorkspace
         $this->removeDirectory($this->path);
     }
 
+    /** Measure attempt-owned files without traversing a link or junction. */
+    public static function bytes(string $directory): int
+    {
+        $total = 0;
+        foreach (new FilesystemIterator($directory) as $entry) {
+            $path = $entry->getPathname();
+            clearstatcache(true, $path);
+            $canonical = realpath($path);
+            // An encoder may delete an intermediate between enumeration and stat.
+            if ($canonical === false && ! file_exists($path) && ! is_link($path)) {
+                continue;
+            }
+            abort_unless($canonical === $path && ! is_link($path), 503, 'PDF workspace is unavailable.');
+            $total += $entry->isDir() ? self::bytes($path) : (int) @filesize($path);
+        }
+
+        return $total;
+    }
+
     private function removeDirectory(string $directory): void
     {
         foreach (new FilesystemIterator($directory) as $entry) {

@@ -34,45 +34,68 @@ class DailySiteReportPdfImageResolver
      */
     public function prepare(User $actor, int $projectId, int $reportId, ?array $photoIds): array
     {
-        $photos = $this->selection($actor, $projectId, $reportId, $photoIds);
+        $snapshot = $this->snapshot($actor, $projectId, $reportId, $photoIds);
         $workspace = new DailySiteReportPdfWorkspace;
-        $descriptors = [];
-        $bytes = 0;
-        $pixels = 0;
         try {
-            if ($photos->isNotEmpty()) {
-                $this->requireCodecs();
-            }
-            $hasDerivatives = $photos->isNotEmpty() && Schema::hasTable('site_photo_derivatives');
-            $previews = $hasDerivatives ? SitePhotoDerivative::query()->useWritePdo()
-                ->whereIn('site_photo_id', $photos->pluck('id'))
-                ->where('variant', SitePhotoDerivative::VARIANT_PREVIEW)
-                ->where('processing_version', SitePhotoDerivative::PROCESSING_VERSION)
-                ->get()->keyBy('site_photo_id') : collect();
+            $result = $this->prepareSnapshot($snapshot, $workspace->path);
+            abort_unless($snapshot === $this->snapshot($actor, $projectId, $reportId, $photoIds), 409, 'Photograph selection changed. Refresh the report.');
 
-            foreach ($photos as $photo) {
-                $image = $this->normalize($photo, $previews->get($photo->id), $workspace->path);
-                if ($image !== null) {
-                    $bytes += $image['size_bytes'];
-                    $pixels += $image['width'] * $image['height'];
-                    abort_if($pixels > config('daily_site_report_pdf.limits.normalized_pixels')
-                        || $bytes > config('daily_site_report_pdf.limits.normalized_bytes')
-                        || $bytes > config('daily_site_report_pdf.limits.workspace_bytes'), 422, 'The report exceeds the PDF image budget.');
-                }
-                $descriptors[] = [
-                    'photo_id' => $photo->id, 'available' => $image !== null,
-                    'caption' => $photo->caption, 'photo_date' => $photo->photo_date?->format('Y-m-d'),
-                ] + ($image ?? []);
-            }
-
-            $current = $this->selection($actor, $projectId, $reportId, $photoIds);
-            abort_unless($photos->map->getAttributes()->all() === $current->map->getAttributes()->all(), 409, 'Photograph selection changed. Refresh the report.');
-
-            return ['workspace' => $workspace, 'photos' => $descriptors, 'bytes' => $bytes, 'pixels' => $pixels];
+            return ['workspace' => $workspace] + $result;
         } catch (Throwable $exception) {
             $workspace->cleanup();
             throw $exception;
         }
+    }
+
+    /** Capture only authorized source identity and rendering metadata on the writer. */
+    public function snapshot(User $actor, int $projectId, int $reportId, ?array $photoIds): array
+    {
+        $photos = $this->selection($actor, $projectId, $reportId, $photoIds);
+        $hasDerivatives = $photos->isNotEmpty() && Schema::hasTable('site_photo_derivatives');
+        $previews = $hasDerivatives ? SitePhotoDerivative::query()->useWritePdo()
+            ->whereIn('site_photo_id', $photos->pluck('id'))
+            ->where('variant', SitePhotoDerivative::VARIANT_PREVIEW)
+            ->where('processing_version', SitePhotoDerivative::PROCESSING_VERSION)
+            ->get()->keyBy('site_photo_id') : collect();
+
+        return $photos->map(fn (SitePhoto $photo) => [
+            'photo' => array_intersect_key($photo->getAttributes(), array_flip([
+                'id', 'company_id', 'project_id', 'daily_site_report_id', 'caption', 'photo_date',
+                'stored_filename', 'storage_disk', 'storage_path', 'mime_type', 'file_size',
+                'approval_status', 'is_client_visible', 'updated_at',
+            ])),
+            'preview' => $previews->get($photo->id)?->getAttributes(),
+        ])->all();
+    }
+
+    /** Trusted snapshot only. No database or authorization work in the child. */
+    public function prepareSnapshot(array $snapshot, string $workspace): array
+    {
+        if ($snapshot !== []) {
+            $this->requireCodecs();
+        }
+        abort_if(count($snapshot) > config('daily_site_report_pdf.limits.photos'), 422, 'The report exceeds the PDF photo limit.');
+        $descriptors = [];
+        $bytes = 0;
+        $pixels = 0;
+        foreach ($snapshot as $entry) {
+            $photo = (new SitePhoto)->newFromBuilder($entry['photo']);
+            $preview = $entry['preview'] === null ? null : (new SitePhotoDerivative)->newFromBuilder($entry['preview']);
+            $image = $this->normalize($photo, $preview, $workspace);
+            if ($image !== null) {
+                $bytes += $image['size_bytes'];
+                $pixels += $image['width'] * $image['height'];
+                abort_if($pixels > config('daily_site_report_pdf.limits.normalized_pixels')
+                    || $bytes > config('daily_site_report_pdf.limits.normalized_bytes')
+                    || $bytes > config('daily_site_report_pdf.limits.workspace_bytes'), 422, 'The report exceeds the PDF image budget.');
+            }
+            $descriptors[] = [
+                'photo_id' => $photo->id, 'available' => $image !== null,
+                'caption' => $photo->caption, 'photo_date' => $photo->photo_date?->format('Y-m-d'),
+            ] + ($image ?? []);
+        }
+
+        return ['photos' => $descriptors, 'bytes' => $bytes, 'pixels' => $pixels];
     }
 
     private function selection(User $actor, int $projectId, int $reportId, ?array $photoIds): Collection
