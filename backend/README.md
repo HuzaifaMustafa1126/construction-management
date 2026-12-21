@@ -423,6 +423,42 @@ retry after reservation expiry, shared storage and available memory in the
 deployment environment before unattended activation. Laravel's PHP timeout
 requires PCNTL, which this Windows runtime lacks.
 
+### Activation status and operational limits
+
+The S5.7 acceptance tests used temporary GD activation and the isolated
+MariaDB testing schema with migration
+`2026_12_16_090000_create_site_photo_derivatives_table` applied. Permanent GD
+activation and application of migration 50 to the development database remain
+separate deployment steps. Confirm the worker and web runtimes, shared private
+storage, available memory (the verified worker memory limit was 512 MB),
+and database queue settings before enabling generation.
+
+The isolated Windows verification demonstrated controlled process-tree
+termination and restart, as well as interruption before metadata publication
+and subsequent variant recovery. Deployment supervision still requires
+configuration and verification. Actual reserved-job expiry and recovery after
+a worker is terminated while holding its reservation, and actual ambiguous
+database commit outcomes, remain unverified. The job permits three attempts
+with backoff delays of 30 and 120 seconds. Keep the supervisor's execution
+deadline and termination grace within the queue reservation window.
+
+Generation applies JPEG EXIF orientation, preserves transparency, and creates
+WebP derivatives without upscaling. PNG and WebP orientation metadata is
+outside the processor's supported transformations, and source color profiles
+are omitted from derivative output. The original bytes are retained.
+Windows junction rejection was verified in reconciliation; creation and testing
+of true symbolic links was unavailable in the verified Windows PHP runtime.
+
+For an authorized activation rollback, disable derivative generation, stop new
+backfill dispatch, and supervise in-flight workers until they exit. Preserve
+pending metadata, stored files, and the additive migration. Authorized variant
+requests fall back to the original when usable derivative metadata or files
+are unavailable, including before migration 50. Existing usable derivatives
+remain deliverable under the same photo authorization while generation is
+disabled. Use a bounded reconciliation inspection to investigate pending work
+and uncertain outputs. Historical backfill and physical orphan cleanup require
+separate authorization. The reconciliation command provides inspection only.
+
 ### Bounded backfill and recovery
 
 After applying the derivative migration, inspect a single active company with
@@ -449,9 +485,11 @@ separate operator review.
 
 Dispatch occurs after commit. Pending rows can outlive failed or missed
 dispatch, and duplicates remain possible across the commit-to-dispatch
-boundary. The worker validates and publishes only the requested variants.
+boundary. Exactly-once dispatch and processing are not guaranteed. The worker
+validates and publishes only the requested variants.
 An enclosing transaction rollback can leave an attempt-owned original outside
-the upload controller's cleanup boundary. Backfill leaves originals and
+the upload controller's cleanup boundary. This pre-existing limitation was not
+found in the current production upload paths. Backfill leaves originals and
 historical derivative files in place. Future derivative cleanup must verify
 references on the database writer and establish attempt ownership and worker
 inactivity before removing any unreferenced file.

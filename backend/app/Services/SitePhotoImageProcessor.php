@@ -33,7 +33,7 @@ class SitePhotoImageProcessor
         }
 
         try {
-            $source = $this->source($originalPath);
+            $source = $this->source($originalPath)['image'];
         } catch (RuntimeException $exception) {
             return array_fill_keys(array_keys($outputDirectories), ['failure_code' => $exception->getMessage()]);
         }
@@ -56,7 +56,21 @@ class SitePhotoImageProcessor
         return $results;
     }
 
-    private function source(string $path): GdImage
+    /** Prepare an attempt-owned PDF image with the same bounded source validation. */
+    public function preparePdf(string $originalPath, string $directory): array
+    {
+        try {
+            $source = $this->source($originalPath);
+            // JPEG is opaque. PNG and WebP may contain alpha, so retain it in PNG.
+            $mime = $source['mime'] === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+
+            return $this->generate($source['image'], SitePhotoDerivative::VARIANT_PREVIEW, $directory, $mime);
+        } catch (RuntimeException $exception) {
+            return ['failure_code' => $exception->getMessage()];
+        }
+    }
+
+    private function source(string $path): array
     {
         $path = stream_is_local($path) ? realpath($path) : false;
         if ($path === false || ! is_file($path)) {
@@ -112,7 +126,7 @@ class SitePhotoImageProcessor
             throw new RuntimeException('decode_failed');
         }
 
-        return $mime === 'image/jpeg' ? $this->orientJpeg($image, $path) : $image;
+        return ['image' => $mime === 'image/jpeg' ? $this->orientJpeg($image, $path) : $image, 'mime' => $mime];
     }
 
     private function decodeSource(string $bytes, string $mime, string $path): GdImage|false
@@ -228,7 +242,7 @@ class SitePhotoImageProcessor
         return $image;
     }
 
-    private function generate(GdImage $source, string $variant, string $directory): array
+    private function generate(GdImage $source, string $variant, string $directory, string $mime = 'image/webp'): array
     {
         $directory = stream_is_local($directory) ? realpath($directory) : false;
         if ($directory === false || ! is_dir($directory)) {
@@ -247,14 +261,23 @@ class SitePhotoImageProcessor
             throw new RuntimeException('resize_failed');
         }
 
-        $path = $directory.DIRECTORY_SEPARATOR.bin2hex(random_bytes(16)).'.webp';
+        [$extension, $type, $decoder] = match ($mime) {
+            'image/jpeg' => ['jpg', IMAGETYPE_JPEG, 'imagecreatefromjpeg'],
+            'image/png' => ['png', IMAGETYPE_PNG, 'imagecreatefrompng'],
+            'image/webp' => ['webp', IMAGETYPE_WEBP, 'imagecreatefromwebp'],
+        };
+        $path = $directory.DIRECTORY_SEPARATOR.bin2hex(random_bytes(16)).'.'.$extension;
         $stream = $this->withoutWarnings(fn () => fopen($path, 'x+b'));
         if ($stream === false) {
             throw new RuntimeException('storage_write_failed');
         }
         $valid = false;
         try {
-            $encoded = $this->encodeWebp($canvas, $stream, $quality);
+            $encoded = match ($mime) {
+                'image/jpeg' => $this->withoutWarnings(fn () => imagejpeg($canvas, $stream, 85)),
+                'image/png' => $this->withoutWarnings(fn () => imagepng($canvas, $stream, 6)),
+                'image/webp' => $this->encodeWebp($canvas, $stream, $quality),
+            };
             unset($canvas);
             $flushed = fflush($stream);
             fclose($stream);
@@ -266,16 +289,16 @@ class SitePhotoImageProcessor
             $size = $this->withoutWarnings(fn () => filesize($path));
             $header = $this->withoutWarnings(fn () => getimagesize($path));
             if (! is_readable($path) || $size === false || $size < 1
-                || $this->withoutWarnings(fn () => (new \finfo(FILEINFO_MIME_TYPE))->file($path)) !== 'image/webp'
-                || $header === false || [$header[0], $header[1], $header[2]] !== [$width, $height, IMAGETYPE_WEBP]
+                || $this->withoutWarnings(fn () => (new \finfo(FILEINFO_MIME_TYPE))->file($path)) !== $mime
+                || $header === false || [$header[0], $header[1], $header[2]] !== [$width, $height, $type]
                 || max($width, $height) > $edge
-                || ! $this->withoutWarnings(fn () => imagecreatefromwebp($path)) instanceof GdImage) {
+                || ! $this->withoutWarnings(fn () => $decoder($path)) instanceof GdImage) {
                 throw new RuntimeException('output_validation_failed');
             }
             $valid = true;
 
             return [
-                'variant' => $variant, 'path' => $path, 'mime_type' => 'image/webp',
+                'variant' => $variant, 'path' => $path, 'mime_type' => $mime,
                 'size_bytes' => $size, 'width' => $width, 'height' => $height,
                 'processing_version' => SitePhotoDerivative::PROCESSING_VERSION,
             ];

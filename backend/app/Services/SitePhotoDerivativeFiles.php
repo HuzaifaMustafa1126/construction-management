@@ -28,12 +28,26 @@ class SitePhotoDerivativeFiles
 
     public static function privatePath(string $relative): ?string
     {
+        // Resolve every component, including Windows junctions, and discard cached
+        // paths before checking a source that may have changed since selection.
+        clearstatcache(true);
         $disk = Storage::disk('local');
         $root = realpath($disk->path(''));
-        $target = realpath($disk->path($relative));
-        $expected = rtrim($root ?: '', '/\\').DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $relative);
+        if ($root === false || str_contains($relative, '\\') || str_contains($relative, ':')) {
+            return null;
+        }
+        $expected = rtrim($root, '/\\');
+        foreach (explode('/', $relative) as $component) {
+            if (in_array($component, ['', '.', '..'], true)) {
+                return null;
+            }
+            $expected .= DIRECTORY_SEPARATOR.$component;
+            if (is_link($expected) || realpath($expected) !== $expected) {
+                return null;
+            }
+        }
 
-        return $root !== false && $target === $expected ? $target : null;
+        return $expected;
     }
 
     public static function ready(SitePhoto $photo, SitePhotoDerivative $derivative): bool
