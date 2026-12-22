@@ -32,7 +32,7 @@ export default function TaskActionDialog({
   action,
   row,
   onClose,
-}) {
+}) { 
   const detail = useTaskDetail(action === "delete" ? undefined : row.id);
   if (action === "delete")
     return <TaskDeleteDialog task={row} onClose={onClose} />;

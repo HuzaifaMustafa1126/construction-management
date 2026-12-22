@@ -125,6 +125,32 @@ class SitePhotosTest extends TestCase
         $this->withToken($this->token($this->admin))->getJson("/api/v1/projects/{$this->foreignProject->id}/photos/{$published->id}")->assertNotFound();
     }
 
+    public function test_client_role_takes_precedence_for_photo_galleries_delivery_and_management(): void
+    {
+        $pending = $this->photo();
+        $published = $this->photo(['approval_status' => 'approved', 'is_client_visible' => true]);
+        $this->grantRole($this->admin, 'client');
+        $this->withToken($this->token($this->admin));
+        $url = $this->url()."/{$published->id}";
+        $this->getJson('/api/v1/site-photos')->assertOk()->assertJsonPath('meta.total', 0);
+        $this->getJson($this->url())->assertNotFound();
+        foreach (['', '/file', '/file/thumbnail', '/file/preview'] as $suffix) {
+            $this->getJson($url.$suffix)->assertNotFound();
+        }
+
+        $this->attach($this->project, $this->admin, 'client');
+        $this->getJson('/api/v1/site-photos')->assertOk()->assertJsonPath('meta.total', 1);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('meta.total', 1);
+        foreach (['', '/file', '/file/thumbnail', '/file/preview'] as $suffix) {
+            $this->getJson($url.$suffix)->assertOk();
+        }
+        $this->postJson($this->url()."/{$pending->id}/review", ['action' => 'approve'])->assertForbidden();
+        $this->patchJson($url, ['caption' => 'Denied'])->assertForbidden();
+        $this->patchJson($url, ['daily_site_report_id' => 999999])->assertForbidden();
+        $this->patchJson($url.'/visibility', ['is_client_visible' => false])->assertForbidden();
+        $this->deleteJson($url)->assertForbidden();
+    }
+
     public function test_metadata_ownership_review_visibility_and_soft_delete_workflow(): void
     {
         $own = $this->photo(['uploaded_by' => $this->supervisor->id]);
@@ -431,7 +457,7 @@ class SitePhotosTest extends TestCase
             [$this->token($readOnly), $url, 403],
             [$this->token($readOnly), $this->url()."/{$withoutGrant->id}/resubmit", 403],
             [$this->token($this->client), $url, 403],
-            [$this->token($mixedAdmin), $url, 403],
+            [$this->token($mixedAdmin), $url, 404],
             [$this->token($this->supervisor), $this->url()."/{$orphan->id}/resubmit", 403],
             [$this->token($unassigned), $this->url()."/{$unassignedPhoto->id}/resubmit", 404],
             [$this->token($this->foreignAdmin), $url, 404],
@@ -741,6 +767,7 @@ class SitePhotosTest extends TestCase
                 [$this->client, $this->url()."/{$rejected->id}/file"],
                 [$this->client, $this->url()."/{$unpublished->id}/file"],
                 [$mixed, $this->url()."/{$pending->id}/file"],
+                [$mixed, $publishedUrl],
                 [$this->admin, $this->url()."/{$deleted->id}/file"],
                 [$this->foreignAdmin, $publishedUrl],
                 [$viewer, $publishedUrl],
@@ -757,6 +784,7 @@ class SitePhotosTest extends TestCase
             DB::disableQueryLog();
             DB::flushQueryLog();
         }
+        $this->attach($this->project, $mixed, 'client');
         foreach ([$this->client, $mixed] as $user) {
             $this->app['auth']->forgetGuards();
             $this->withToken($this->token($user));

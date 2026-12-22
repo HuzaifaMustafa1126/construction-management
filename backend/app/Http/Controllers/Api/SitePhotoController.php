@@ -16,6 +16,7 @@ use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Models\SitePhotoDerivative;
 use App\Services\SitePhotoDerivativeFiles;
+use App\Support\Authorization\SiteReportingProjectAccess;
 use App\Support\Tenancy\TenantContext;
 use Closure;
 use Illuminate\Database\QueryException;
@@ -419,7 +420,11 @@ class SitePhotoController extends Controller
     {
         $project = Project::query()->forCompany($tenant->companyId())->find($id);
 
-        return $project && $request->user()->can('view', $project) ? $project : null;
+        $user = $request->user();
+
+        return $project && $user->can('view', $project)
+            && (! $user->hasRole('client') || SiteReportingProjectAccess::isAssigned($user, $project))
+            ? $project : null;
     }
 
     private function photo(Request $request, TenantContext $tenant, int $projectId, int $photoId, bool $enforceView = true, bool $lock = false): ?SitePhoto

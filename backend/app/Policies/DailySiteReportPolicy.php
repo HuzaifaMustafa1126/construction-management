@@ -5,6 +5,7 @@ namespace App\Policies;
 use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\User;
+use App\Support\Authorization\SiteReportingProjectAccess;
 
 class DailySiteReportPolicy
 {
@@ -18,9 +19,6 @@ class DailySiteReportPolicy
         if (! $this->projectAccess($user, $report->project)) {
             return false;
         }
-        if ($user->hasRole('company_admin')) {
-            return true;
-        }
         if ($user->hasRole('client')) {
             return $report->status === 'approved' && $report->is_client_visible;
         }
@@ -30,7 +28,7 @@ class DailySiteReportPolicy
 
     public function update(User $user, DailySiteReport $report): bool
     {
-        if (! $this->projectAccess($user, $report->project)
+        if ($user->hasRole('client') || ! $this->projectAccess($user, $report->project)
             || ! in_array($report->status, ['draft', 'changes_required'], true)) {
             return false;
         }
@@ -38,12 +36,12 @@ class DailySiteReportPolicy
             return true;
         }
 
-        return ! $user->hasRole('client') && (int) $report->created_by === (int) $user->id;
+        return (int) $report->created_by === (int) $user->id;
     }
 
     public function submit(User $user, DailySiteReport $report): bool
     {
-        if (! $this->projectAccess($user, $report->project)) {
+        if ($user->hasRole('client') || ! $this->projectAccess($user, $report->project)) {
             return false;
         }
 
@@ -59,18 +57,20 @@ class DailySiteReportPolicy
 
     public function visibility(User $user, DailySiteReport $report): bool
     {
-        return $this->sameCompany($user, $report) && $user->hasRole('company_admin');
+        return ! $user->hasRole('client') && $this->sameCompany($user, $report) && $user->hasRole('company_admin');
     }
 
     public function delete(User $user, DailySiteReport $report): bool
     {
-        return $this->sameCompany($user, $report) && $user->hasRole('company_admin');
+        return $this->visibility($user, $report);
     }
 
     private function projectAccess(User $user, Project $project): bool
     {
         return (int) $user->company_id === (int) $project->company_id
-            && ($user->hasRole('company_admin') || $project->members()->where('users.id', $user->id)->exists());
+            && ($user->hasRole('client')
+                ? SiteReportingProjectAccess::isAssigned($user, $project)
+                : ($user->hasRole('company_admin') || $project->members()->where('users.id', $user->id)->exists()));
     }
 
     private function sameCompany(User $user, DailySiteReport $report): bool

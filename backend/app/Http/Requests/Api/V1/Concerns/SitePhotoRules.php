@@ -36,7 +36,7 @@ trait SitePhotoRules
     private function validReport(): Closure
     {
         return function (string $attribute, mixed $value, Closure $fail): void {
-            if ($value === null) {
+            if ($value === null || $this->user()?->hasRole('client')) {
                 return;
             }
             $valid = DailySiteReport::query()->forCompany(app(TenantContext::class)->companyId())

@@ -149,6 +149,37 @@ class DailySiteReportsTest extends TestCase
             ->assertOk()->assertJsonMissingPath('data.review_notes');
     }
 
+    public function test_client_role_takes_precedence_for_report_lists_details_and_management(): void
+    {
+        $draft = $this->report($this->projectA, $this->supervisorA);
+        $published = $this->report($this->projectA, $this->supervisorA, [
+            'report_date' => '2026-10-20', 'status' => 'approved', 'is_client_visible' => true,
+            'temperature' => '22.5', 'issues' => 'Internal issue', 'general_notes' => 'Internal notes',
+        ]);
+        $this->withToken($this->token($this->adminA))->getJson($this->reportUrl($published))
+            ->assertOk()->assertJsonPath('data.issues', 'Internal issue');
+        $this->app['auth']->forgetGuards();
+        $this->grantRole($this->adminA, 'client');
+        $this->withToken($this->token($this->adminA));
+        $this->getJson('/api/v1/daily-reports')->assertOk()->assertJsonPath('meta.total', 0);
+        $this->getJson($this->reportUrl($published))->assertNotFound();
+
+        $this->attach($this->projectA, $this->adminA, 'client');
+        $this->getJson('/api/v1/daily-reports')->assertOk()->assertJsonPath('meta.total', 1)
+            ->assertJsonMissingPath('data.0.creator');
+        $this->getJson($this->collectionUrl())->assertOk()->assertJsonPath('data.0.temperature', '22.5')
+            ->assertJsonMissingPath('data.0.issues');
+        $this->getJson($this->reportUrl($draft))->assertNotFound();
+        $url = $this->reportUrl($published);
+        $response = $this->getJson($url)->assertOk()->assertJsonPath('data.temperature', '22.5');
+        foreach (['issues', 'delays', 'delay_reason', 'general_notes', 'safety_notes', 'visitor_notes', 'activities', 'materials', 'total_man_hours', 'creator', 'submitted_by', 'submitted_at', 'reviewed_by', 'reviewed_at', 'review_notes'] as $field) {
+            $response->assertJsonMissingPath("data.{$field}");
+        }
+        $this->getJson($url.'/history')->assertForbidden();
+        $this->patchJson($url.'/visibility', ['is_client_visible' => false])->assertForbidden();
+        $this->deleteJson($url)->assertForbidden();
+    }
+
     public function test_supervisor_edits_only_own_draft_or_changes_required_report(): void
     {
         $own = $this->report($this->projectA, $this->supervisorA);

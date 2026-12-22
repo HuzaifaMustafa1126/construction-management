@@ -6,6 +6,7 @@ use App\Models\Company;
 use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\User;
+use App\Support\Authorization\SiteReportingProjectAccess;
 use App\Support\Tenancy\TenantContext;
 
 class DailySiteReportPdfAuthorization
@@ -28,8 +29,7 @@ class DailySiteReportPdfAuthorization
         $project = Project::query()->useWritePdo()->forCompany($companyId)->find($projectId);
         $client = $actor->hasRole('client');
         abort_unless($project && $actor->can('view', $project)
-            && (! $client || $project->members()->useWritePdo()->where('users.id', $actor->id)
-                ->wherePivot('company_id', $companyId)->exists()), 404, 'Daily site report not found.');
+            && (! $client || SiteReportingProjectAccess::isAssigned($actor, $project)), 404, 'Daily site report not found.');
 
         $report = DailySiteReport::query()->useWritePdo()->forCompany($companyId)
             ->where('project_id', $project->id)->find($reportId);

@@ -5,6 +5,7 @@ namespace App\Policies;
 use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Models\User;
+use App\Support\Authorization\SiteReportingProjectAccess;
 
 class SitePhotoPolicy
 {
@@ -45,7 +46,7 @@ class SitePhotoPolicy
 
     public function review(User $user, SitePhoto $photo): bool
     {
-        return $this->projectAccess($user, $photo->project) && $user->hasRole('company_admin');
+        return ! $user->hasRole('client') && $this->projectAccess($user, $photo->project) && $user->hasRole('company_admin');
     }
 
     public function visibility(User $user, SitePhoto $photo): bool
@@ -61,6 +62,8 @@ class SitePhotoPolicy
     private function projectAccess(User $user, Project $project): bool
     {
         return (int) $user->company_id === (int) $project->company_id
-            && ($user->hasRole('company_admin') || $project->members()->where('users.id', $user->id)->exists());
+            && ($user->hasRole('client')
+                ? SiteReportingProjectAccess::isAssigned($user, $project)
+                : ($user->hasRole('company_admin') || $project->members()->where('users.id', $user->id)->exists()));
     }
 }

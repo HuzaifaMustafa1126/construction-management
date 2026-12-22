@@ -7,6 +7,7 @@ use App\Http\Requests\Api\V1\ListSitePhotoCollectionRequest;
 use App\Http\Resources\Api\V1\SitePhotoPreviewResource;
 use App\Models\Project;
 use App\Models\SitePhoto;
+use App\Support\Authorization\SiteReportingProjectAccess;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -21,12 +22,12 @@ class SitePhotoCollectionController extends Controller
         $projectId = $filters['project_id'] ?? null;
 
         if ($projectId) {
-            abort_unless(Project::query()->forCompany($companyId)->accessibleTo($user)->whereKey($projectId)->exists(), 404);
+            abort_unless(SiteReportingProjectAccess::scope(Project::query(), $user, $companyId)->whereKey($projectId)->exists(), 404);
         }
 
         // Scope both photo ownership and project access before counting or pagination.
         $query = SitePhoto::query()->forCompany($companyId)
-            ->whereHas('project', fn (Builder $projects) => $projects->forCompany($companyId)->accessibleTo($user))
+            ->whereHas('project', fn (Builder $projects) => SiteReportingProjectAccess::scope($projects, $user, $companyId))
             ->with('project:id,name,code')
             ->select(['id', 'company_id', 'project_id', 'caption', 'photo_date', 'time_category']);
 

@@ -16,6 +16,7 @@ use App\Models\Project;
 use App\Services\DailySiteReportActivityService;
 use App\Services\DailySiteReportHistoryService;
 use App\Services\DailySiteReportMaterialService;
+use App\Support\Authorization\SiteReportingProjectAccess;
 use App\Support\Tenancy\TenantContext;
 use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -312,7 +313,11 @@ class DailySiteReportController extends Controller
     {
         $project = Project::query()->forCompany($tenant->companyId())->find($id);
 
-        return $project && $request->user()->can('view', $project) ? $project : null;
+        $user = $request->user();
+
+        return $project && $user->can('view', $project)
+            && (! $user->hasRole('client') || SiteReportingProjectAccess::isAssigned($user, $project))
+            ? $project : null;
     }
 
     private function report(Request $request, TenantContext $tenant, int $projectId, int $reportId, bool $lock = false): ?DailySiteReport

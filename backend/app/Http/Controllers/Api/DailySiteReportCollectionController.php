@@ -7,6 +7,7 @@ use App\Http\Requests\Api\V1\ListDailySiteReportCollectionRequest;
 use App\Http\Resources\Api\V1\DailySiteReportPreviewResource;
 use App\Models\DailySiteReport;
 use App\Models\Project;
+use App\Support\Authorization\SiteReportingProjectAccess;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -21,12 +22,12 @@ class DailySiteReportCollectionController extends Controller
         $projectId = $filters['project_id'] ?? null;
 
         if ($projectId) {
-            abort_unless(Project::query()->forCompany($companyId)->accessibleTo($user)->whereKey($projectId)->exists(), 404);
+            abort_unless(SiteReportingProjectAccess::scope(Project::query(), $user, $companyId)->whereKey($projectId)->exists(), 404);
         }
 
         // Scope both report ownership and project access before counting or pagination.
         $query = DailySiteReport::query()->forCompany($companyId)
-            ->whereHas('project', fn (Builder $projects) => $projects->forCompany($companyId)->accessibleTo($user))
+            ->whereHas('project', fn (Builder $projects) => SiteReportingProjectAccess::scope($projects, $user, $companyId))
             ->with(['project:id,name,code', 'creator:id,name'])
             ->select(['id', 'company_id', 'project_id', 'created_by', 'title', 'report_date', 'work_completed', 'work_in_progress', 'total_workers_present', 'status']);
 
