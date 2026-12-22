@@ -1,4 +1,4 @@
-# S5.9.1 Backend Final Audit
+# S5 Backend Final Audit
 
 ## Baseline and evidence
 
@@ -65,4 +65,21 @@ Client REST report responses follow the client PDF disclosure rules. They omit i
 
 The targeted regression ran in isolated SQLite memory with temporary storage and GD enabled. All 204 tests passed with 4,800 assertions, zero failures and zero skips. The runs covered 70 report, 55 photo, 24 PDF and 55 project, tenant and permission tests. PHP syntax, Pint and whitespace checks passed for the S5.9.2 files. The existing frontend edit has trailing whitespace at line 35 of `TaskActionDialog.jsx`.
 
-Complete the full backend and MariaDB regression in S5.9.3. The frontend approval dialog still needs to default publication off and offer combined approval and publication only to reviewers with publication authority. PDF activation remains gated on deferred deployment acceptance.
+The frontend approval dialog still needs to default publication off and offer combined approval and publication only to reviewers with publication authority. PDF activation remains gated on deferred deployment acceptance.
+
+## S5.9.3 final acceptance
+
+Source review and regression verification used `c47db7dffa09d266f593c390ca483cc5d6a0189a` (`Final Backend Integration Corrections`). This existing checkpoint contains the S5.9.2 implementation, tests and documents as well as the pre-existing frontend edit. It was retained as committed.
+
+| Verification | Newly observed result |
+| --- | --- |
+| Targeted SQLite | 204 executed, 203 passed, 1 PDF assertion failure, 4,736 assertions and zero skips on the initial run. The failed test passed on an isolated rerun with 79 assertions and also passed during the full suite. The historical clean S5.9.2 run was 204 passed with 4,800 assertions. |
+| Full SQLite | 358 executed, 353 passed, five known failures and zero skips, 5,720 assertions. All failures matched TECH-001 through TECH-005. |
+| MariaDB 10.4.32 | Guard verified the authorized testing schema and all 50 migrations. Across the passing groups, 103 cases and 1,381 assertions passed. The first materials run timed out waiting for `binding-before-soft-delete`. The independent materials rerun passed 13 cases and 121 assertions and confirmed retained fixture hashes. |
+| Code quality | PHP syntax, Pint, S5 whitespace and documentation links passed. The pre-existing frontend line 35 whitespace finding remains documented. |
+
+The intermittent PDF failure occurred while looking for internal narrative text in the rendered output. It did not recur in either subsequent verification of the test. Keep this result distinct from the five known full-suite failures and from PDF production qualification.
+
+SQLite ran in memory using isolated temporary storage and compiled views. MariaDB used only `construction_management_s5_testing` with disposable regression fixtures and temporary storage. The runner preserved existing fixtures, and performed no schema creation, reset or migration. Development and production data, persistent application images and configuration files were outside the verification runs.
+
+Accept the existing S5 backend checkpoint for frontend integration. The current React screens and dashboard can consume the documented APIs and extend their existing workflows. The deferred deployment requirements above continue to govern production activation.

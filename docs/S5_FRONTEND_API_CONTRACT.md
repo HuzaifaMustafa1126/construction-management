@@ -1,6 +1,6 @@
-# S5.9.2 Frontend API Contract
+# S5 Frontend API Contract
 
-This contract describes the implementation at checkpoint `7bd155f5fde21460489d5643c7886630dfe7da26`. See the [backend audit](S5_BACKEND_FINAL_AUDIT.md) for the authorization corrections and activation gates. [Routes](../backend/routes/api.php), [validators](../backend/app/Http/Requests/Api/V1), [resources](../backend/app/Http/Resources/Api/V1) and the [permission catalog](../backend/app/Support/Authorization/PermissionCatalog.php) govern behavior.
+This contract describes the accepted implementation at `c47db7dffa09d266f593c390ca483cc5d6a0189a`. See the [backend audit](S5_BACKEND_FINAL_AUDIT.md) for the S5.9.3 regression results and activation gates. [Routes](../backend/routes/api.php), [validators](../backend/app/Http/Requests/Api/V1), [resources](../backend/app/Http/Resources/Api/V1) and the [permission catalog](../backend/app/Support/Authorization/PermissionCatalog.php) govern behavior.
 
 ## Transport and errors
 
@@ -218,7 +218,7 @@ React source anchors are the [Daily Reports feature](../frontend/src/features/da
 
 ## Recommended sequence
 
-1. Complete the full backend and MariaDB regression in S5.9.3.
+1. Use the S5.9.3 acceptance results and the current React architecture as the frontend integration baseline. Extend the existing screens and retain the dashboard's compact report and photo queries, project navigation and permission gates.
 2. Extend adapters, query keys and serializers, then integrate report aggregate forms and detail fields. Verify retained historical references, missing-versus-null fields and decimal handling.
 3. Integrate the report workflow controls and history, with gated and opt-in publication. Exercise internal reviewer, administrator and client views.
 4. Integrate the cross-project photo gallery, protected variants and rejected-photo correction and resubmission. Verify original fallback and stale-request cleanup.
