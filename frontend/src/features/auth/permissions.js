@@ -14,3 +14,7 @@ export function normalizePermissions(permissions) {
     [...permissions].map(canonicalPermission).filter(Boolean),
   );
 }
+
+export function hasRole(user, name) {
+  return (user?.roles || []).some((role) => (typeof role === "string" ? role : role?.name) === name);
+}

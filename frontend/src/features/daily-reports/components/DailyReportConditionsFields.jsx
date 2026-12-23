@@ -86,6 +86,7 @@ export function ReportDelayFields({ form, sectioned = false }) {
           rows={sectioned ? "5" : "3"}
           placeholder={sectioned ? "Explain the reasons for any delays." : undefined}
           {...register("delay_reason")}
+          maxLength={5000}
           disabled={noDelay}
           error={errors.delay_reason?.message}
         />

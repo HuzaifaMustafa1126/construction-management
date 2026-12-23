@@ -5,10 +5,12 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { authApi, companyApi } from "../../../api/endpoints";
 import { isAccountRestriction } from "../../../api/axiosClient";
+import { clearReportRecovery, retainAccountReportRecovery } from "../../daily-reports/utils/reportDraftRecovery";
 import {
   canonicalPermission,
   normalizePermissions,
@@ -32,16 +34,25 @@ export function AuthProvider({ children }) {
   const [companyError, setCompanyError] = useState(null);
   const [restrictionMessage, setRestrictionMessage] = useState("");
   const [loading, setLoading] = useState(true);
-  const clearSession = useCallback(() => {
+  const identity = useRef(null);
+  const clearSession = useCallback(({ keepReportDrafts = false } = {}) => {
     sessionStorage.removeItem(tokenKey);
     setUser(null);
     setCompany(null);
     setCompanyError(null);
     setRestrictionMessage("");
     window.dispatchEvent(new Event("tenant-cache-clear"));
+    if (!keepReportDrafts) clearReportRecovery();
+    identity.current = null;
   }, []);
   const refreshUser = useCallback(async () => {
     const next = await authApi.me();
+    const scope = `${next?.company?.id}:${next?.id}`;
+    if (identity.current && scope !== identity.current) {
+      window.dispatchEvent(new Event("tenant-cache-clear"));
+    }
+    retainAccountReportRecovery(next);
+    identity.current = scope;
     setUser(next);
     return next;
   }, []);
@@ -80,7 +91,7 @@ export function AuthProvider({ children }) {
         const identity = await refreshUser();
         if (!identity?.is_platform_admin) await establishCompany(identity);
       } catch (error) {
-        clearSession();
+        clearSession({ keepReportDrafts: error?.kind === "network" || error?.status >= 500 });
         if (isAccountRestriction(error)) {
           setRestrictionMessage(
             "Company or account access is currently unavailable.",
@@ -107,7 +118,7 @@ export function AuthProvider({ children }) {
     };
   }, [clearSession, establishCompany, refreshUser]);
   const login = async (email, password) => {
-    clearSession();
+    clearSession({ keepReportDrafts: true });
     const result = await authApi.login({ email, password });
     const token = result?.token || result?.access_token;
     if (!token)

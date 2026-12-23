@@ -5,7 +5,7 @@ import { REPORT_STATUSES } from "../schemas/dailyReportSchema";
 import { humanize } from "../utils/reportFormatters";
 import { useReportProjectOptions } from "../hooks/useReportProjectOptions";
 
-export default function DailyReportFilters({ filters, draft, onDraft, onChange, onSearch, dateError, selectedProject }) {
+export default function DailyReportFilters({ filters, draft, onDraft, onChange, onSearch, onClear, hasFilters, dateError, selectedProject }) {
   const lookup = useReportProjectOptions(filters.project_id);
   const rows = lookup.pending || lookup.query.isError ? [] : lookup.query.data?.data || [];
   const selected = lookup.selected.data || selectedProject;
@@ -32,7 +32,10 @@ export default function DailyReportFilters({ filters, draft, onDraft, onChange, 
         <AppInput label="Start date" type="date" value={filters.date_from} max={filters.date_to || undefined} error={dateError} onChange={(event) => onChange("date_from", event.target.value)} />
         <AppInput label="End date" type="date" value={filters.date_to} min={filters.date_from || undefined} onChange={(event) => onChange("date_to", event.target.value)} />
       </div>}
-      <AppButton type="submit" disabled={!!dateError}>Search</AppButton>
+      <div className="button-group daily-report-filter-actions">
+        <AppButton type="submit" disabled={!!dateError}>Search</AppButton>
+        <AppButton type="button" variant="secondary" disabled={!hasFilters} onClick={onClear}>Clear filters</AppButton>
+      </div>
     </FilterBar>
   </form>;
 }

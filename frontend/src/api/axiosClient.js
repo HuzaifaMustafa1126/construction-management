@@ -33,8 +33,16 @@ apiClient.interceptors.request.use((config) => {
 });
 apiClient.interceptors.response.use(
   (r) => r,
-  (error) => {
+  async (error) => {
     const e = error;
+    const data = e.response?.data;
+    if (data instanceof Blob && /json/i.test(data.type)) {
+      try {
+        e.response.data = JSON.parse(await data.text());
+      } catch {
+        // Keep the standard error fallback for malformed responses.
+      }
+    }
     const normalized = normalizeApiError(e);
     if (
       e.response?.status === 401 &&

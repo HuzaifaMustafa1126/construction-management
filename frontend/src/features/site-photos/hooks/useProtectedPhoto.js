@@ -1,8 +1,33 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useAuth } from "../../auth/context/AuthContext";
 import { sitePhotosApi } from "../api/sitePhotosApi";
 
-export function useProtectedPhoto(projectId, photoId) {
-  const [state, setState] = useState({ url: "", loading: true, error: null });
-  useEffect(() => { if (!projectId || !photoId) return undefined; const controller = new AbortController(); let objectUrl = ""; setState({ url: "", loading: true, error: null }); sitePhotosApi.file(projectId, photoId, controller.signal).then((blob) => { objectUrl = URL.createObjectURL(blob); setState({ url: objectUrl, loading: false, error: null }); }).catch((error) => { if (error?.name !== "CanceledError") setState({ url: "", loading: false, error }); }); return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); }; }, [projectId, photoId]);
-  return state;
+export function useProtectedPhoto(projectId, photoId, variant = "original") {
+  const { user } = useAuth();
+  const request = useMemo(() => ({ user, projectId, photoId, variant }), [user, projectId, photoId, variant]);
+  const [result, setResult] = useState(null);
+  const enabled = !!user?.id && !!projectId && !!photoId;
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const controller = new AbortController();
+    let objectUrl = "";
+    async function load() {
+      try {
+        const blob = await sitePhotosApi.file(request.projectId, request.photoId, controller.signal, request.variant);
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setResult({ request, url: objectUrl, loading: false, error: null });
+      } catch (error) {
+        if (!controller.signal.aborted) setResult({ request, url: "", loading: false, error });
+      }
+    }
+    load();
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [enabled, request]);
+
+  return enabled && result?.request === request ? result : { url: "", loading: enabled, error: null };
 }

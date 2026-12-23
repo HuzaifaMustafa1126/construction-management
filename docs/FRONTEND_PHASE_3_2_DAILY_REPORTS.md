@@ -46,3 +46,27 @@ No report widget was added. The backend provides neither reliable company-wide m
 - Submitted/approved reports are intentionally locked by backend policy.
 - Dashboard reporting widgets are blocked by missing accurate aggregate APIs.
 - Site photos and attachments are outside Phase 3.2.
+
+## S5 directory update
+
+The current directory uses the cross-project report collection. Title search is debounced and can also be submitted immediately. Project, workflow status, and date range filters and server pagination are reflected in the URL. Clear filters resets the directory to page one. During an internal filter or page transition, the previous rows can remain visible while the next page loads, with row actions and pagination suspended.
+
+The compact collection provides title and summary, project, report date, workforce count, workflow status, and internal creator attribution. It omits progress and publication visibility and accepts no publication filter. The directory uses the compact response without per-report lookups. Client accounts, including mixed-role clients, receive a read-only directory without the creator column. View opens the project-scoped detail route. Internal edit and delete actions use the existing workflow and confirmation components.
+
+## S5 structured report form
+
+Create and edit use the same sectioned form and the existing draft create and PATCH endpoints. The form includes temperature in Celsius, workforce hours, work activities, materials, safety notes, visitor notes and report progress. Draft workforce totals use integer hundredths of an hour. A positive worker count with missing hours makes the total unknown. The saved report response owns the persisted totals.
+
+Activity selectors use the existing project phase and task APIs. Selecting a task uses its current phase, and changing the phase clears an incompatible task. Existing references are preserved when unrelated fields change. Captured names remain visible when permitted, and rows with restricted references are retained. Material choices use the active catalog and eligible units. Existing rows display the saved material name and unit even after retirement. Reporting materials creates no stock movement.
+
+Edits send dirty scalar fields and complete replacement rows only for changed collections. The serializer omits server-controlled totals, snapshot fields, unchanged activity reference keys and the materials collection for users without catalog access. Laravel validation errors remain attached to their field paths, including report date and indexed rows.
+
+## S5 draft autosave and recovery
+
+The create and edit forms share one save coordinator. Local recovery is debounced by 500 ms and expires after seven days. Server autosave waits three seconds after edits and validates before using the existing draft create or PATCH endpoint. Manual saves use the same coordinator. It takes a new snapshot for each save, retains edits made while a request is in flight, and reconnects newly assigned activity IDs to the correct local rows.
+
+An initial draft creation moves to the edit route when permitted. The route carries the report identity, while pending edits transfer in memory and in scoped local recovery. If a create may have committed before the connection was lost, the form checks the original project and date before permitting an explicit retry. A matching report stays separate from the local draft until the user reviews it. The API does not expose an idempotency key.
+
+Recovery stores a whitelist of editable fields and comparison metadata under the company, user, project and report or new-draft identity. Restore is opt-in. If the server record changed, the form restores only the locally changed fields for review and requires a manual save. Logout, account changes, expiry and successful synchronization clear applicable records. Storage failure leaves the live form usable and displays that recovery is unavailable.
+
+The form warns before document unload and normal link or Cancel navigation with unsynchronized changes. Browser history transitions use synchronous local recovery because the workspace uses BrowserRouter. Connectivity events can resume eligible autosaves. Server validation pauses unchanged requests, and access failures stop server saving. The coordinator exposes a flush operation for later submission integration.

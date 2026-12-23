@@ -33,7 +33,7 @@
   overflow: visible;
 }
 .daily-reports-list .app-table {
-  min-width: 55rem;
+  min-width: 48rem;
 }
 .daily-reports-list .app-table td {
   white-space: normal;
@@ -44,6 +44,13 @@
   gap: var(--space-1);
   min-width: 12rem;
   max-width: 24rem;
+}
+.daily-reports-list .app-dropdown > div {
+  position: static;
+  min-width: 8rem;
+}
+.daily-report-filter-actions {
+  flex-wrap: wrap;
 }
 .daily-report-summary {
   display: -webkit-box;
@@ -67,11 +74,10 @@
 }
 @container daily-reports-list (min-width: 64rem) {
   .daily-reports-list .filter-bar-grid {
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)) auto;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.5fr) repeat(2, minmax(0, 1fr));
   }
-  .daily-reports-list .filter-bar-grid > .app-button {
-    grid-column: 5;
-    grid-row: 1;
+  .daily-report-filter-actions {
+    grid-column: 1 / -1;
   }
 }
 @container daily-reports-list (max-width: 40rem) {

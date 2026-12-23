@@ -350,6 +350,14 @@ Users must belong to the active company, be non-soft-deleted, and hold a role wi
 
 The legacy /clients/accounts read endpoint remains supported, but the Clients page now uses the unified typed directory below. Project-client lookup and project assignment contracts remain unchanged. Existing account mutations remain on /users with their original permissions. New provisioning follows the explicit linked-client workflow below.
 
+## S5 reports and site photos
+
+The existing feature adapters use the shared authenticated Axios client. Cross-project collections share company and actor query keys with dashboard previews. Project lists, detail, history and associated photos add project and record keys where applicable. Successful writes invalidate the affected features using the same company and actor scope.
+
+Report edits send changed fields. Changed collections send their full retained and new rows. Preserve activity IDs and snapshots in form state, and leave unavailable reference keys omitted unless the user explicitly clears a binding. Decimal inputs are serialized as strings. Server-controlled totals and snapshots are excluded from write bodies.
+
+Gallery cards request protected thumbnails, details request previews, and the full-size viewer requests the original. Backend fallback can return original bytes for either variant. Image hooks cancel obsolete requests and revoke temporary object URLs. The PDF adapter returns a blob and the filename from Content-Disposition when the browser exposes that header. Cross-origin deployments without header exposure use the local filename fallback. The download mutation provides pending and error state for a future button, with production availability still governed by the backend. [S5 frontend API contract](../docs/S5_FRONTEND_API_CONTRACT.md)
+
 ## Linked client account creation
 
 Schema prerequisite: 2026_11_13_120000_add_user_id_to_clients_table.php is prepared and now recorded as applied in the active database (read-only recheck). Nullable unique clients.user_id and the restrictive users.id foreign key were verified. The agent did not execute the migration. Deployments still missing it report schema_ready=false and reject provisioning with 503 after authorization checks. The combined Add Client form remains visible to actors with the required base permissions, with fields/saving disabled and a prerequisite notice until availability succeeds. Contact viewing remains clients.view-only; users.view is required solely for restricted account data, not for ordinary contact access or provisioning.
