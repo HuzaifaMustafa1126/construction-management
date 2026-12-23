@@ -7,7 +7,7 @@ export function reportActions({ user, can, report, hasProjectAccess }) {
   const owner = !!report?.creator?.id && String(report.creator.id) === String(user?.id);
   const status = report?.status;
   const update = internalAccess && (admin || owner) && can("site_reports.update");
-  const review = internalAccess && !!report?.creator?.id && !owner && status === "submitted" && can("daily_reports.approve");
+  const review = internalAccess && !owner && status === "submitted" && can("daily_reports.approve");
   const publication = admin && can("daily_reports.approve");
   return {
     client,
@@ -16,8 +16,8 @@ export function reportActions({ user, can, report, hasProjectAccess }) {
     submit: update && status === "draft",
     resubmit: update && status === "changes_required",
     review,
-    publish: publication && status === "approved" && !report.is_client_visible,
-    unpublish: publication && status === "approved" && !!report.is_client_visible,
+    publish: publication && status === "approved" && report.is_client_visible === false,
+    unpublish: publication && status === "approved" && report.is_client_visible === true,
     publishOnApproval: review && publication,
     history: internalAccess && !!report?.id && can("daily_reports.view"),
     remove: admin && !!report?.id && can("site_reports.delete"),
@@ -27,7 +27,9 @@ export function reportActions({ user, can, report, hasProjectAccess }) {
 export function reportReviewPayload(action, reviewNotes, { publishOnApproval = false } = {}, publish = false) {
   return {
     action,
-    review_notes: reviewNotes || null,
+    review_notes: reviewNotes?.trim() || null,
     ...(action === "approve" && publishOnApproval && publish === true ? { publish_to_clients: true } : {}),
   };
 }
+
+export const REPORT_REVIEW_NOTES_MAX = 5000;

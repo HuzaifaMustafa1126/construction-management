@@ -8,7 +8,7 @@ import ReportActivitiesField from "./ReportActivitiesField";
 import ReportMaterialsField from "./ReportMaterialsField";
 import { ReportDelayFields, WeatherConditionsField } from "./DailyReportConditionsFields";
 
-export default function DailyReportCreateSections({ form, fixedProjectId, initialValues, permissions, submitLabel, onCancel, saving, saveDisabled }) {
+export default function DailyReportCreateSections({ form, fixedProjectId, initialValues, permissions, submitLabel, onCancel, saving, saveDisabled, reviewAction, readOnly }) {
   const { register, control, getValues, setValue, formState: { errors, isSubmitting } } = form;
   const projectId = useWatch({ control, name: "project_id" });
   const changeProject = (next) => {
@@ -20,6 +20,7 @@ export default function DailyReportCreateSections({ form, fixedProjectId, initia
     })), { shouldDirty: true });
   };
   return <>
+    <fieldset className="daily-report-sectioned-form daily-report-form-fields" aria-label="Report fields" disabled={readOnly}>
     <SectionCard title="General information">
       <div className="daily-report-fields">
         <ReportProjectField control={control} fixedProjectId={fixedProjectId} initialProject={initialValues?.project} onProjectChange={changeProject} error={errors.project_id?.message} />
@@ -54,9 +55,11 @@ export default function DailyReportCreateSections({ form, fixedProjectId, initia
     <SectionCard title="Report progress">
       <AppInput label="Overall report progress (%)" type="number" min="0" max="100" step="1" {...register("progress_percentage")} error={errors.progress_percentage?.message} />
     </SectionCard>
+    </fieldset>
     <footer className="daily-report-create-actions">
       <AppButton type="button" variant="secondary" disabled={saving || isSubmitting} onClick={onCancel}>Cancel</AppButton>
       <AppButton type="submit" busy={saving || isSubmitting} disabled={saveDisabled}>{submitLabel}</AppButton>
+      {reviewAction}
     </footer>
   </>;
 }

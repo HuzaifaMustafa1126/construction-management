@@ -1,0 +1,25 @@
+.site-photo-drop {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px dashed currentColor;
+  border-radius: 0.5rem;
+}
+
+.site-photo-drop input,
+.site-photo-upload progress {
+  width: 100%;
+  max-width: 100%;
+}
+
+.site-photo-upload .upload-previews article > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.site-photo-upload-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}

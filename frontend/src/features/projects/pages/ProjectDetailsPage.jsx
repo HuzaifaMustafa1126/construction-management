@@ -9,6 +9,7 @@ import {
 } from "../../../components/ui/Controls";
 import { apiMessage } from "../../../api/endpoints";
 import { useAuth } from "../../auth/context/AuthContext";
+import { photoActions } from "../../site-photos/utils/photoWorkflow";
 import ProjectScheduleTab from "../components/ProjectScheduleTab";
 import ProjectStatusBadge from "../components/ProjectStatusBadge";
 import ProjectTeamManager from "../components/ProjectTeamManager";
@@ -28,7 +29,7 @@ import TasksList from "../../tasks/components/TasksList";
 
 export default function ProjectDetailsPage() {
   const { id } = useParams();
-  const { can } = useAuth();
+  const { user, can } = useAuth();
   const tabId = useId();
   const [tab, setTab] = useState("Overview");
   const query = useProject(id);
@@ -97,7 +98,7 @@ export default function ProjectDetailsPage() {
             ) : item === "Tasks" ? (
               <TasksList projectId={id} projectName={project.name} />
             ) : (
-              <ProjectOverview project={project} projectId={id} can={can} />
+              <ProjectOverview project={project} projectId={id} can={can} user={user} />
             )
           )}
         </div>
@@ -106,7 +107,7 @@ export default function ProjectDetailsPage() {
   );
 }
 
-function ProjectOverview({ project, projectId, can }) {
+function ProjectOverview({ project, projectId, can, user }) {
   return (
     <>
       <div className="project-stats">
@@ -184,7 +185,7 @@ function ProjectOverview({ project, projectId, can }) {
       {can("photos.view") && (
         <ProjectSitePhotos
           projectId={projectId}
-          canUpload={can("photos.create")}
+          canUpload={photoActions({ user, can, hasProjectAccess: true }).upload}
         />
       )}
       {can("inventory.view") && (

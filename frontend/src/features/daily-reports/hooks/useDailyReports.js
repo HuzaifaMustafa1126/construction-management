@@ -21,10 +21,22 @@ export function useDailyReports(projectId, params, enabled = true) {
   return useQuery({ queryKey: keys.list(projectId, params), queryFn: ({ signal }) => dailyReportsApi.list(projectId, params, signal), enabled: !!projectId && enabled, retry: false });
 }
 
-export function useDailyReportMutation(action) {
+export function useDailyReportMutation(action, workflowScope) {
   const client = useQueryClient();
   const keys = useDailyReportKeys();
   return useMutation({ mutationFn: action, retry: false, networkMode: "always", onSuccess: (report) => {
+    if (workflowScope) {
+      const { projectId, reportId } = workflowScope;
+      const detail = keys.detail(projectId, reportId);
+      if (report?.id) client.setQueryData(detail, report);
+      return Promise.all([
+        client.invalidateQueries({ queryKey: keys.collection().slice(0, -1) }),
+        client.invalidateQueries({ queryKey: keys.list(projectId).slice(0, -1) }),
+        client.invalidateQueries({ queryKey: detail, exact: true }),
+        client.invalidateQueries({ queryKey: keys.history(projectId, reportId).slice(0, -1) }),
+        client.invalidateQueries({ queryKey: ["site-photos", ...keys.root.slice(1), "project", String(projectId), "report", String(reportId)], exact: true }),
+      ]);
+    }
     client.invalidateQueries({ queryKey: keys.root });
     client.invalidateQueries({ queryKey: ["site-photos", ...keys.root.slice(1)] });
     client.invalidateQueries({ queryKey: ["projects", ...keys.root.slice(1)] });

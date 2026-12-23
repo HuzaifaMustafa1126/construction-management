@@ -70,3 +70,19 @@ An initial draft creation moves to the edit route when permitted. The route carr
 Recovery stores a whitelist of editable fields and comparison metadata under the company, user, project and report or new-draft identity. Restore is opt-in. If the server record changed, the form restores only the locally changed fields for review and requires a manual save. Logout, account changes, expiry and successful synchronization clear applicable records. Storage failure leaves the live form usable and displays that recovery is unavailable.
 
 The form warns before document unload and normal link or Cancel navigation with unsynchronized changes. Browser history transitions use synchronous local recovery because the workspace uses BrowserRouter. Connectivity events can resume eligible autosaves. Server validation pauses unchanged requests, and access failures stop server saving. The coordinator exposes a flush operation for later submission integration.
+
+## S5 submission and review
+
+Submit and resubmit from the detail screen open the existing editor's confirmation. The editor waits for any active autosave, validates the current form, and flushes remaining changes before calling the existing submit endpoint for the same report. It blocks automatic and manual saves during the final transition. On success the detail screen uses the server status and current feedback, and synchronized recovery is cleared.
+
+The review dialog requires trimmed feedback when requesting changes and maps invalid review notes back to the input. Combined publication starts off whenever the dialog opens or the decision changes. Only eligible reviewers with publication authority can opt in. The separate publish and unpublish actions each ask for confirmation and preserve approved status.
+
+Successful workflow actions refresh the report, its project and cross-project collections, scoped history, and associated photos. Dashboard report previews share the cross-project collection keys. Clients, including users with both client and internal roles, receive read-only controls.
+
+## S5 report details and exports
+
+Report details show values from the authorized response, including server workforce totals and captured activity and material names and units. Protected reference fields and internal sections are omitted for clients. Associated photo cards reuse authenticated thumbnails and link to the existing preview and full-size viewer.
+
+Internal users can open report history on demand. The timeline preserves server order and pagination and shows retained event labels, dates, actors, transitions and feedback. The main report stays available if history fails.
+
+Approved reports can display that PDF export is currently unavailable. Neither the report response nor the authenticated frontend configuration provides a reliable runtime availability signal. The download component can accept verified availability when a deployment supplies it. It uses the existing binary adapter, filename fallback and temporary object URL cleanup. The frontend does not probe the PDF endpoint, and both backend activation defaults remain disabled pending S5.8.6.

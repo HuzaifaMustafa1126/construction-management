@@ -1,0 +1,50 @@
+.site-photos-directory,
+.site-photos-directory > .section-card,
+.site-photos-directory .site-photo-card,
+.site-photos-directory .photo-card-body {
+  min-width: 0;
+}
+.site-photos-directory .filter-bar-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: end;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.site-photo-filter-actions {
+  flex-wrap: wrap;
+}
+.site-photos-directory .photo-gallery {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  align-items: stretch;
+}
+.site-photos-directory .site-photo-card {
+  display: flex;
+  flex-direction: column;
+}
+.site-photos-directory .photo-card-body {
+  flex: 1;
+  grid-template-rows: auto auto 1fr auto;
+  overflow-wrap: anywhere;
+}
+.site-photos-directory .photo-card-heading h3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.site-photos-directory .photo-directory-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: var(--space-2);
+}
+.site-photos-directory .app-dropdown > div {
+  position: static;
+}
+.site-photos-directory .server-pagination {
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}

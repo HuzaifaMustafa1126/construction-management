@@ -1,25 +1,97 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const state = vi.hoisted(() => ({ permissions: ["daily_reports.view"], user: { id: 2, company: { id: 1 }, roles: [{ name: "site_supervisor" }] }, projects: { data: { data: [{ id: 10, name: "Tower", code: "T-1" }] } }, reports: {}, mutateAsync: vi.fn(), navigate: vi.fn() }));
 vi.mock("../../auth/context/AuthContext", () => ({ useAuth: () => ({ user: state.user, can: (permission) => state.permissions.includes(permission) }) }));
 vi.mock("../hooks/useReportProjectOptions", () => ({ useReportProjectOptions: () => ({ query: state.projects, selected: {}, enabled: true }) }));
 const collection = vi.hoisted(() => vi.fn());
-vi.mock("../hooks/useDailyReports", () => ({ useDailyReportCollection: (params) => (collection(params), { isSuccess: !state.reports.error, isError: !!state.reports.error, ...state.reports }), useDailyReportMutation: () => ({ mutateAsync: state.mutateAsync, isPending: false }) }));
+vi.mock("../hooks/useDailyReports", async (original) => ({
+  ...(await original()),
+  useDailyReportCollection: (params) => (collection(params), { isSuccess: !state.reports.error, isError: !!state.reports.error, ...state.reports }),
+  useDailyReportMutation: () => ({ mutateAsync: state.mutateAsync, isPending: false }),
+}));
 vi.mock("react-router-dom", async (original) => ({ ...(await original()), useNavigate: () => state.navigate }));
-vi.mock("react-toastify", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("react-toastify", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+const detail = vi.hoisted(() => ({ query: {}, refetch: vi.fn() }));
+vi.mock("../hooks/useDailyReportDetails", () => ({ useDailyReportDetails: () => detail.query }));
 import DailyReportsPage from "./DailyReportsPage";
+import DailyReportDetailsPage from "./DailyReportDetailsPage";
 import DailyReportForm from "../components/DailyReportForm";
+import ReportPdfDownload from "../components/ReportPdfDownload";
 import { dailyReportsApi } from "../api/dailyReportsApi";
 import { clearReportRecovery, readReportRecovery, reportDraftScope, writeReportRecovery } from "../utils/reportDraftRecovery";
 
-afterEach(() => { cleanup(); clearReportRecovery(); vi.restoreAllMocks(); vi.clearAllMocks(); state.permissions = ["daily_reports.view"]; state.user = { id: 2, company: { id: 1 }, roles: [{ name: "site_supervisor" }] }; });
+afterEach(() => { cleanup(); clearReportRecovery(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks(); state.permissions = ["daily_reports.view"]; state.user = { id: 2, company: { id: 1 }, roles: [{ name: "site_supervisor" }] }; });
 const draw = (route = "/daily-reports?project=10") => render(<MemoryRouter initialEntries={[route]}><DailyReportsPage/></MemoryRouter>);
 describe("structured report form", () => {
+  it("submits an unchanged draft once after confirmation without sending a PATCH", async () => {
+    const report = { id: 18, status: "draft", project: { id: 10 }, title: "Foundation", report_date: "2026-10-28", work_completed: "Placed concrete", workers: [] };
+    let finish;
+    const submit = vi.fn().mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const save = vi.fn();
+    const submitted = vi.fn();
+    render(<QueryClientProvider client={new QueryClient()}>
+      <DailyReportForm initialValues={report} fixedProjectId="10" onSubmit={save} onSubmitForReview={submit} onSubmitted={submitted} />
+    </QueryClientProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Submit for review" }));
+    expect(submit).not.toHaveBeenCalled();
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Submit for review" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith(18));
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => finish({ ...report, status: "submitted" }));
+    expect(submitted).toHaveBeenCalledExactlyOnceWith({ ...report, status: "submitted" });
+  });
+  it("waits for autosave and acknowledges newer corrections before resubmitting the same report", async () => {
+    const report = {
+      id: 18, status: "changes_required", project: { id: 10 }, title: "Foundation", report_date: "2026-10-28",
+      work_completed: "Placed concrete", workers: [], review_notes: "Clarify the cure time.",
+    };
+    let release;
+    const onSave = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
+      .mockImplementation((_project, patch) => Promise.resolve({ ...report, title: "Foundation revised", ...patch }));
+    const submit = vi.fn().mockResolvedValue({ ...report, status: "submitted", review_notes: null });
+    const submitted = vi.fn();
+    render(<QueryClientProvider client={new QueryClient()}>
+      <DailyReportForm initialValues={report} fixedProjectId="10" submitLabel="Save changes"
+        onSubmit={onSave} onSubmitForReview={submit} onSubmitted={submitted} />
+    </QueryClientProvider>);
+    expect(screen.getByText("Clarify the cure time.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Report title/), { target: { value: "Foundation revised" } });
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1), { timeout: 4500 });
+    fireEvent.change(screen.getByLabelText("General notes"), { target: { value: "Cure for seven days" } });
+    await userEvent.click(screen.getByRole("button", { name: "Resubmit for review" }));
+    const dialog = screen.getByRole("dialog", { name: "Resubmit for review" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Resubmit for review" }));
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => release({ ...report, title: "Foundation revised" }));
+    await waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ status: "submitted", review_notes: null })));
+    expect(onSave).toHaveBeenLastCalledWith("10", { general_notes: "Cure for seven days" });
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(18);
+    expect(onSave.mock.invocationCallOrder[1]).toBeLessThan(submit.mock.invocationCallOrder[0]);
+    expect(readReportRecovery(reportDraftScope(state.user, 18), "10")).toBeNull();
+  }, 10000);
+  it("blocks submission when the current form is invalid", async () => {
+    const report = { id: 18, status: "draft", project: { id: 10 }, title: "Foundation", report_date: "2026-10-28", work_completed: "Placed concrete", workers: [] };
+    const submit = vi.fn();
+    const save = vi.fn();
+    render(<QueryClientProvider client={new QueryClient()}>
+      <DailyReportForm initialValues={report} fixedProjectId="10" onSubmit={save} onSubmitForReview={submit} />
+    </QueryClientProvider>);
+    fireEvent.change(screen.getByLabelText(/Report title/), { target: { value: "" } });
+    await userEvent.click(screen.getByRole("button", { name: "Submit for review" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Submit for review" }));
+    expect(await screen.findByText("Title is required.")).toBeTruthy();
+    expect(submit).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
   it("shows draft hours and sends only changed fields without clearing restricted collections", async () => {
     const report = {
       id: 8, project: { id: 10, name: "Tower" }, report_date: "2026-10-28", title: "Foundation",
@@ -178,6 +250,145 @@ describe("structured report form", () => {
     expect(screen.getByRole("button", { name: "Save changes" }).disabled).toBe(true);
     expect(screen.getByLabelText("General notes").value).toBe("Offline edit");
   }, 10000);
+});
+describe("daily report workflow controls", () => {
+  const report = {
+    id: 18, project: { id: 10, name: "Tower" }, title: "Foundation", report_date: "2026-10-28",
+    work_completed: "Placed concrete", workers: [], status: "submitted", is_client_visible: false, creator: { id: 9, name: "Owner" },
+  };
+  const view = () => <QueryClientProvider client={new QueryClient()}>
+    <MemoryRouter initialEntries={["/daily-reports/18?project=10"]}>
+      <Routes><Route path="/daily-reports/:id" element={<DailyReportDetailsPage />} /></Routes>
+    </MemoryRouter>
+  </QueryClientProvider>;
+  function openAs(roles, overrides = {}) {
+    state.user = { ...state.user, roles };
+    state.permissions = ["daily_reports.view", "daily_reports.approve", "site_reports.update"];
+    detail.query = { data: { ...report, ...overrides }, refetch: detail.refetch };
+    state.mutateAsync.mockImplementation(({ action, payload }) => action(payload));
+    return render(view());
+  }
+  it("preserves zero values, unknown totals and historical material and activity values", () => {
+    const pdf = vi.spyOn(dailyReportsApi, "pdf");
+    openAs(["company_admin"], {
+      status: "approved", temperature: "0.0", progress_percentage: 0, total_workers_present: 0, total_man_hours: null,
+      workers: [{ worker_type: "mason", workers_present: 0, hours: "0.00", man_hours: null }],
+      activities: [{ id: 1, description: "Pour concrete", phase_name_snapshot: "Former phase", task_name: "Current task", quantity: "0.000", progress_percentage: "0.00" }],
+      materials: [{ material_id: 2, material_name_snapshot: "Retired mix", quantity: "2.100", unit_snapshot: "m³" }],
+    });
+    expect(screen.getByText("0.0 °C")).toBeTruthy();
+    expect(screen.getByText("Unknown")).toBeTruthy();
+    expect(screen.getByText("Former phase")).toBeTruthy();
+    expect(screen.queryByText("Current task")).toBeNull();
+    expect(screen.getByText("Retired mix")).toBeTruthy();
+    expect(screen.getByText("2.100")).toBeTruthy();
+    expect(screen.getByText("PDF export is currently unavailable.")).toBeTruthy();
+    expect(pdf).not.toHaveBeenCalled();
+  });
+  it("loads history on demand and requests the next retained page from the server", async () => {
+    const history = vi.spyOn(dailyReportsApi, "history").mockImplementation((_project, _report, { page }) => Promise.resolve({
+      data: [{ id: page, label: page === 1 ? "Changes requested" : "Submitted", actor: null,
+        review_notes: page === 1 ? "Check formwork" : null, new_status: page === 1 ? "changes_required" : "submitted" }],
+      meta: { current_page: page, last_page: 2 },
+    }));
+    openAs(["company_admin"]);
+    expect(history).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Show history" }));
+    expect(await screen.findByText("Check formwork")).toBeTruthy();
+    expect(screen.getByText(/Actor unavailable/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("Page 2 of 2")).toBeTruthy();
+    expect(history).toHaveBeenLastCalledWith("10", "18", { page: 2 }, expect.any(AbortSignal));
+  });
+  it("keeps history and internal projections hidden from mixed-role clients", () => {
+    const history = vi.spyOn(dailyReportsApi, "history");
+    openAs(["company_admin", "client"], {
+      status: "approved", is_client_visible: true, temperature: "5.0", issues: "Internal issue",
+      materials: [{ material_name_snapshot: "Internal material" }], workers: [{ worker_type: "mason", workers_present: 3, hours: "7.50" }],
+    });
+    expect(screen.getByText("5.0 °C")).toBeTruthy();
+    expect(screen.queryByText("Internal issue")).toBeNull();
+    expect(screen.queryByText("Internal material")).toBeNull();
+    expect(screen.queryByText("7.50")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show history" })).toBeNull();
+    expect(history).not.toHaveBeenCalled();
+  });
+  it("uses the supplied PDF filename and releases the temporary object URL", async () => {
+    const pdf = vi.spyOn(dailyReportsApi, "pdf").mockResolvedValue({ blob: new Blob(), filename: "Server-report.pdf" });
+    const revoke = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:report"; }
+      static revokeObjectURL = revoke;
+    });
+    let filename;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function () { filename = this.download; });
+    const page = render(<QueryClientProvider client={new QueryClient()}>
+      <ReportPdfDownload projectId="10" reportId="18" available />
+    </QueryClientProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Download PDF" }));
+    await waitFor(() => expect(filename).toBe("Server-report.pdf"));
+    expect(pdf).toHaveBeenCalledExactlyOnceWith("10", "18", expect.any(AbortSignal));
+    page.unmount();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:report");
+  });
+  it("requires feedback for changes and resets publication after switching decisions", async () => {
+    const api = vi.spyOn(dailyReportsApi, "review").mockResolvedValue(report);
+    openAs(["company_admin"]);
+    await userEvent.click(screen.getByRole("button", { name: "Review" }));
+    const modal = within(screen.getByRole("dialog"));
+    const publication = () => modal.getByRole("checkbox", { name: /Publish to assigned clients/ });
+    expect(publication().checked).toBe(false);
+    await userEvent.click(publication());
+    expect(modal.getByRole("button", { name: "Approve & Publish" })).toBeTruthy();
+    await userEvent.click(modal.getByRole("radio", { name: "Request changes" }));
+    expect(modal.queryByRole("checkbox")).toBeNull();
+    const notes = modal.getByLabelText(/Review notes/);
+    fireEvent.change(notes, { target: { value: "   " } });
+    await userEvent.click(modal.getByRole("button", { name: "Request changes" }));
+    expect(modal.getByText("Enter feedback explaining the changes needed.")).toBeTruthy();
+    expect(api).not.toHaveBeenCalled();
+    await userEvent.click(modal.getByRole("radio", { name: "Approve report" }));
+    expect(publication().checked).toBe(false);
+    await userEvent.click(modal.getByRole("radio", { name: "Request changes" }));
+    fireEvent.change(notes, { target: { value: "  Clarify the cure time.  " } });
+    await userEvent.click(modal.getByRole("button", { name: "Request changes" }));
+    expect(api).toHaveBeenCalledExactlyOnceWith("10", "18", { action: "request_changes", review_notes: "Clarify the cure time." });
+  });
+  it.each([
+    [["company_admin"], false, { action: "approve", review_notes: null }],
+    [["company_admin"], true, { action: "approve", review_notes: null, publish_to_clients: true }],
+    [["project_manager"], false, { action: "approve", review_notes: null }],
+  ])("only sends combined publication with explicit authorized opt-in", async (roles, publish, payload) => {
+    const api = vi.spyOn(dailyReportsApi, "review").mockResolvedValue(report);
+    openAs(roles);
+    await userEvent.click(screen.getByRole("button", { name: "Review" }));
+    const modal = within(screen.getByRole("dialog"));
+    if (publish) await userEvent.click(modal.getByRole("checkbox"));
+    if (!roles.includes("company_admin")) expect(modal.queryByRole("checkbox")).toBeNull();
+    await userEvent.click(modal.getByRole("button", { name: publish ? "Approve & Publish" : "Approve report" }));
+    expect(api).toHaveBeenCalledExactlyOnceWith("10", "18", payload);
+  });
+  it.each([[false, "Publish to clients", "Publish"], [true, "Unpublish from clients", "Unpublish"]])(
+    "confirms publication changes separately from approval", async (visible, label, confirm) => {
+      const api = vi.spyOn(dailyReportsApi, "visibility").mockResolvedValue(report);
+      openAs(["company_admin"], { status: "approved", is_client_visible: visible });
+      await userEvent.click(screen.getByRole("button", { name: label }));
+      expect(api).not.toHaveBeenCalled();
+      await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: confirm }));
+      expect(api).toHaveBeenCalledExactlyOnceWith("10", "18", !visible);
+    },
+  );
+  it("closes a stale review dialog and hides workflow controls and feedback for mixed-role clients", async () => {
+    const page = openAs(["company_admin"]);
+    await userEvent.click(screen.getByRole("button", { name: "Review" }));
+    detail.query = { data: { ...report, status: "changes_required", review_notes: "Internal feedback" }, refetch: detail.refetch };
+    state.user = { ...state.user, roles: ["company_admin", "client"] };
+    page.rerender(view());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Internal feedback")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Edit report" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Resubmit for review" })).toBeNull();
+  });
 });
 describe("daily reports list", () => {
   it("debounces title search, resets pagination, and clears filters", async () => {

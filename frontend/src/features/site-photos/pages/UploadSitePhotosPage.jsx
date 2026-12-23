@@ -1,11 +1,82 @@
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
-import { PageHeader, SectionCard } from "../../../components/ui/AppUI";
+import { AppButton, PageHeader, SectionCard } from "../../../components/ui/AppUI";
 import { AppAlert } from "../../../components/ui/Controls";
-import { apiMessage } from "../../../api/endpoints";
 import { useAuth } from "../../auth/context/AuthContext";
-import { useProjects } from "../../projects/hooks/useProjects";
 import { sitePhotosApi } from "../api/sitePhotosApi";
+import SitePhotoGallery from "../components/SitePhotoGallery";
 import SitePhotoUploader from "../components/SitePhotoUploader";
-import { useSitePhotoMutation } from "../hooks/useSitePhotos";
-export default function UploadSitePhotosPage() { const { user } = useAuth(); const navigate = useNavigate(); const [params] = useSearchParams(); const preselected = params.get("project") || ""; const projectsQuery = useProjects({ page: 1, per_page: 100, sort: "name", direction: "asc" }); const mutation = useSitePhotoMutation(({ projectId, formData, batch, progress }) => batch ? sitePhotosApi.uploadBatch(projectId, formData, progress) : sitePhotosApi.upload(projectId, formData, progress)); const client = (user?.roles || []).some((x) => (typeof x === "string" ? x : x.name) === "client"); if (client) return <AppAlert tone="danger">Clients have read-only access to approved, client-visible site photos.</AppAlert>; const upload = async (projectId, formData, batch, progress) => { const result = await mutation.mutateAsync({ projectId, formData, batch, progress }); toast.success(batch ? `${result.length} site photos uploaded for review.` : "Site photo uploaded for review."); navigate(`/site-photos?project=${projectId}`); }; return <div className="phase2-page"><PageHeader title="Upload Site Photos" description="Upload protected construction images to an authorized project."/><SectionCard title="Photo upload">{projectsQuery.error && <AppAlert tone="danger">{apiMessage(projectsQuery.error, "Authorized projects could not be loaded.")}</AppAlert>}{projectsQuery.isLoading ? <div role="status">Loading projects…</div> : <SitePhotoUploader projects={projectsQuery.data?.data || []} fixedProjectId={preselected || undefined} onUpload={upload} onCancel={() => navigate(preselected ? `/site-photos?project=${preselected}` : "/site-photos")}/>}</SectionCard></div>; }
+import { useSitePhotoMutation, useSitePhotos } from "../hooks/useSitePhotos";
+import { photoActions } from "../utils/photoWorkflow";
+
+function galleryPath(search, projectId) {
+  const params = new URLSearchParams(search);
+  if (projectId) params.set("project", projectId);
+  return `/site-photos${params.size ? `?${params}` : ""}`;
+}
+
+// eslint-disable-next-line react/prop-types
+function GalleryRefresh({ projectId }) {
+  const gallery = useSitePhotos(projectId, { page: 1, per_page: 10, sort: "created_at", direction: "desc" }, false);
+  return (
+    <div className="full">
+      <AppButton type="button" variant="secondary" busy={gallery.isFetching} onClick={() => gallery.refetch()}>
+        Refresh recent project photos
+      </AppButton>
+      {gallery.error && <AppAlert tone="danger">Recent project photos could not be refreshed.</AppAlert>}
+      {gallery.isFetchedAfterMount && !gallery.error && !gallery.isFetching && (
+        <SitePhotoGallery projectId={projectId} photos={gallery.data?.data || []} emptyTitle="No recent site photos" showWorkflow />
+      )}
+    </div>
+  );
+}
+
+export default function UploadSitePhotosPage() {
+  const { user, can } = useAuth();
+  const navigate = useNavigate();
+  const { state } = useLocation();
+  const [params] = useSearchParams();
+  const projectId = params.get("project") || "";
+  const fromGallery = typeof state?.gallerySearch === "string";
+  const search = fromGallery ? state.gallerySearch : "";
+  const access = photoActions({ user, can, hasProjectAccess: true });
+
+  const mutation = useSitePhotoMutation(async ({ projectId, body, batch, onProgress }) => {
+    const result = batch
+      ? await sitePhotosApi.uploadBatch(projectId, body, onProgress)
+      : await sitePhotosApi.upload(projectId, body, onProgress);
+    const acknowledged = batch
+      ? Array.isArray(result) && result.length === body.getAll("photos[]").length && result.every((photo) => photo?.id)
+      : !!result?.id;
+    if (!acknowledged) throw new Error("The server returned an unexpected photo upload response.");
+    return result;
+  });
+
+  if (!access.upload || !can("projects.view")) {
+    return <AppAlert tone="danger">{access.client ? "Clients have read-only access to approved, client-visible site photos." : "You do not have access to upload site photos."}</AppAlert>;
+  }
+
+  const complete = (id, count) => {
+    toast.success(count === 1 ? "Site photo uploaded." : `${count} site photos uploaded.`);
+    navigate(galleryPath(search, fromGallery ? "" : id));
+  };
+
+  return (
+    <div className="phase2-page">
+      <PageHeader title="Upload Site Photos" />
+      <SectionCard title="Photo upload">
+        <SitePhotoUploader
+          key={projectId}
+          fixedProjectId={projectId}
+          canViewReports={can("daily_reports.view")}
+          onUpload={mutation.mutateAsync}
+          onComplete={complete}
+          onCancel={() => navigate(galleryPath(search, fromGallery ? "" : projectId))}
+          renderGalleryRefresh={can("photos.view") ? (id) => (
+            <GalleryRefresh key={id} projectId={id} />
+          ) : undefined}
+        />
+      </SectionCard>
+    </div>
+  );
+}

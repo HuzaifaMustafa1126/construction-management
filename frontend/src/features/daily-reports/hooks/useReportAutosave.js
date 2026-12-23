@@ -12,7 +12,7 @@ import {
 
 export function useReportAutosave({
   form, initialReport, initialValues, toForm, fixedProjectId, permissions,
-  user, draftId, enabled, onSave, onCreated, onSaved,
+  user, draftId, enabled, onSave, onCreated, onSaved, onSubmitForReview, onSubmitted, onWorkflowError,
 }) {
   const scope = reportDraftScope(user, initialReport?.id, draftId);
   const [report, setReport] = useState(initialReport);
@@ -21,12 +21,14 @@ export function useReportAutosave({
   const [reconciling, setReconciling] = useState(false);
   const [problem, setProblem] = useState("");
   const [saving, setSaving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [stopped, setStopped] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine !== false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [local, setLocal] = useState(null);
   const baseline = useRef(initialValues);
   const pending = useRef(null);
+  const submissionLock = useRef(false);
   const paused = useRef(null);
   const alive = useRef(false);
   const left = useRef(false);
@@ -38,7 +40,7 @@ export function useReportAutosave({
   const changes = diffReportDraft(current, editableReportDraft(baseline.current, permissions));
   const dirty = Object.keys(changes).length > 0;
   const signature = JSON.stringify(current);
-  latest.current = { form, report, permissions, scope, recovery, enabled, stopped, online, onSave, toForm, onCreated, onSaved, user };
+  latest.current = { form, report, permissions, scope, recovery, enabled, stopped, online, onSave, toForm, onCreated, onSaved, user, onSubmitForReview, onSubmitted, onWorkflowError };
 
   const persist = useCallback(() => {
     const context = latest.current;
@@ -114,7 +116,8 @@ export function useReportAutosave({
     };
   }, [form, persist, scope]);
 
-  const save = useCallback(async (manual = false) => {
+  const save = useCallback(async (manual = false, forSubmission = false) => {
+    if (submissionLock.current && !forSubmission) return false;
     if (pending.current) {
       if (!manual) return false;
       await pending.current;
@@ -130,7 +133,8 @@ export function useReportAutosave({
     const dirtyFields = diffReportDraft(sent, editableReportDraft(baseline.current, context.permissions));
     if (!Object.keys(dirtyFields).length) return true;
     if (manual && !await context.form.trigger()) return false;
-    if (pending.current || left.current || !latest.current.enabled || latest.current.stopped) return false;
+    if (pending.current || left.current || !latest.current.enabled || latest.current.stopped
+      || (submissionLock.current && !forSubmission)) return false;
     // Validation can yield to an edit or another save. Use the latest snapshot on retry.
     if (JSON.stringify(editableReportDraft(context.form.getValues(), context.permissions)) !== sentKey) return false;
     const parsed = dailyReportSchema.safeParse(raw);
@@ -248,10 +252,10 @@ export function useReportAutosave({
   }, [dirty, signature, recovery, persist]);
 
   useEffect(() => {
-    if (!enabled || !dirty || saving || stopped || !online || recovery || uncertain) return undefined;
+    if (!enabled || !dirty || saving || submitting || stopped || !online || recovery || uncertain) return undefined;
     const timer = setTimeout(() => { void save(); }, reportDraftTiming.serverDelay);
     return () => clearTimeout(timer);
-  }, [dirty, enabled, online, recovery, save, saving, signature, stopped, uncertain]);
+  }, [dirty, enabled, online, recovery, save, saving, signature, stopped, submitting, uncertain]);
 
   const restore = (conflict) => {
     const values = editableReportDraft(recovery.values, permissions);
@@ -313,20 +317,55 @@ export function useReportAutosave({
   };
   const canSeparate = !!uncertain?.matchId
     && (String(current.project_id) !== String(uncertain.projectId) || current.report_date !== uncertain.date);
-  const flush = async () => {
+  const flush = async (forSubmission = false) => {
     while (alive.current && !left.current) {
       const context = latest.current;
       if (!context.enabled || context.stopped || context.recovery || creation.current) return false;
       const values = editableReportDraft(context.form.getValues(), context.permissions);
       if (!pending.current && !Object.keys(diffReportDraft(values, editableReportDraft(baseline.current, context.permissions))).length) return true;
-      if (!await save(true)) return false;
+      if (!await save(true, forSubmission)) return false;
     }
     return false;
+  };
+  const submitForReview = async () => {
+    const start = latest.current;
+    if (submissionLock.current || !start.onSubmitForReview || !start.report?.id
+      || !start.enabled || start.stopped || start.recovery || creation.current || left.current) return false;
+    submissionLock.current = true;
+    setSubmitting(true);
+    setProblem("");
+    try {
+      const activeSave = pending.current;
+      if (activeSave && !await activeSave) return false;
+      if (!await start.form.trigger() || !await flush(true)) return false;
+      const current = latest.current;
+      if (!alive.current || left.current || !current.enabled || current.stopped || !current.onSubmitForReview) return false;
+      const result = await current.onSubmitForReview(current.report.id);
+      if (!alive.current || left.current) return false;
+      clearReportRecovery(current.scope);
+      left.current = true;
+      setReport(result);
+      setStopped(true);
+      current.onSubmitted?.(result);
+      return true;
+    } catch (error) {
+      if (!alive.current || left.current) return false;
+      applyServerErrors(error, start.form.setError);
+      const unavailable = [401, 403, 404].includes(error?.status);
+      if (unavailable) setStopped(true);
+      setProblem(apiMessage(error, "The report could not be submitted for review."));
+      setLocal(persist());
+      start.onWorkflowError?.(error);
+      return false;
+    } finally {
+      submissionLock.current = false;
+      if (alive.current) setSubmitting(false);
+    }
   };
   const conflict = !!(recovery && initialReport?.id && (
     recovery.updatedAt !== (initialReport.updated_at ?? null)
     || JSON.stringify(recovery.baseline) !== JSON.stringify(editableReportDraft(initialValues, permissions))
   ));
-  return { report, save, flush, saving, dirty, acknowledged, local, online, problem, stopped: stopped || !enabled,
+  return { report, save, flush, submitForReview, submitting, saving, dirty, acknowledged, local, online, problem, stopped: stopped || !enabled,
     recovery, conflict, restore, discard, uncertain, reconcile, reconciling, canSeparate, separate, leave };
 }

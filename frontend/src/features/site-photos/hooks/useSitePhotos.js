@@ -15,12 +15,20 @@ export function useSitePhotoKeys() {
   };
 }
 
-export function useSitePhotos(projectId, params, enabled = true) {
+function retainGalleryPage(enabled, key) {
+  if (!enabled) return undefined;
+  const scope = key.slice(0, -1);
+  return (previous, query) => scope.every((part, index) => query?.queryKey[index] === part) ? previous : undefined;
+}
+
+export function useSitePhotos(projectId, params, enabled = true, { retainPage = false } = {}) {
   const keys = useSitePhotoKeys();
+  const queryKey = keys.list(projectId, params);
   return useQuery({
-    queryKey: keys.list(projectId, params),
+    queryKey,
     queryFn: ({ signal }) => sitePhotosApi.list(projectId, params, signal),
     enabled: !!projectId && enabled,
+    placeholderData: retainGalleryPage(retainPage && enabled, queryKey),
     retry: false,
   });
 }
@@ -50,24 +58,28 @@ export function useSitePhotoMutation(action) {
   const keys = useSitePhotoKeys();
   return useMutation({
     mutationFn: action,
+    retry: false,
+    networkMode: "always",
     onSuccess: (photo) => {
+      if (photo?.id && photo?.project_id) {
+        client.setQueryData(keys.detail(photo.project_id, photo.id), photo);
+      }
       client.invalidateQueries({ queryKey: keys.root });
       client.invalidateQueries({ queryKey: ["projects", ...keys.root.slice(1)] });
       client.invalidateQueries({ queryKey: ["daily-reports", ...keys.root.slice(1)] });
       client.invalidateQueries({ queryKey: ["dashboard", ...keys.root.slice(1)] });
-      if (photo?.id && photo?.project_id) {
-        client.setQueryData(keys.detail(photo.project_id, photo.id), photo);
-      }
     },
   });
 }
 
-export function useSitePhotoCollection(params, enabled = true) {
+export function useSitePhotoCollection(params, enabled = true, { retainPage = false } = {}) {
   const keys = useSitePhotoKeys();
+  const queryKey = keys.collection(params);
   return useQuery({
-    queryKey: keys.collection(params),
+    queryKey,
     queryFn: ({ signal }) => sitePhotosApi.collection(params, signal),
     enabled,
+    placeholderData: retainGalleryPage(retainPage && enabled, queryKey),
     retry: false,
   });
 }

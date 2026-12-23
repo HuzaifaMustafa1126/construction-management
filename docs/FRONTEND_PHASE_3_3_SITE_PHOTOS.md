@@ -47,3 +47,16 @@ Query keys include company, user, project, filters, and report identity. Mutatio
 - Next/previous viewer navigation is unavailable on the standalone detail route because Laravel returns no adjacent-photo context.
 - Deleted photo files are intentionally retained by the backend; no cleanup was performed.
 - Dashboard photo widgets were omitted because no reliable aggregate/recent cross-project endpoint exists.
+## S5 photo directory
+
+The directory starts with the authorized cross-project collection. It supports date bounds and server pagination. Selecting a project uses the project gallery and adds debounced caption search, time of day and internal approval filters. Project, filters and page are retained in the URL. Publication visibility and report association are not supported filters on either collection.
+
+Compact cross-project rows supply the project name and public preview metadata. Project rows can also show approval, visibility and whether a report is linked. The gallery does not perform per-card metadata lookups. Project-specific edit and delete shortcuts open the existing photo detail controls and stay subject to their permissions. Detail navigation preserves the directory's URL filters. Clients, including mixed-role clients, receive view-only controls.
+
+Directory cards use protected thumbnails with backend original fallback. The existing detail preview and full-size viewer provide larger images on demand. Report associations and dashboard previews retain their existing layouts and controls.
+
+## S5 photo review and correction
+
+Authorized reviewers approve or reject pending photos. Rejection requires feedback. Eligible editors can correct metadata and report association, then explicitly resubmit a rejected photo. Resubmission uses the existing original and saved metadata and replaces the live review fields with the server response. Approval and client publication have separate controls. Deletion uses Laravel soft deletion and retains private files.
+
+Historical rejection feedback is retained in backend audit events. The accepted S5 backend contract exposes current review fields on the photo resource. A dedicated photo history API or interface is outside that contract.

@@ -157,6 +157,7 @@ export function ConfirmDialog({
   message,
   busy,
   confirmLabel = "Confirm",
+  confirmVariant = "danger",
   onConfirm,
   onClose,
 }) {
@@ -167,7 +168,7 @@ export function ConfirmDialog({
         <AppButton variant="secondary" onClick={onClose}>
           Cancel
         </AppButton>
-        <AppButton variant="danger" busy={busy} onClick={onConfirm}>
+        <AppButton variant={confirmVariant} busy={busy} onClick={onConfirm}>
           {confirmLabel}
         </AppButton>
       </div>

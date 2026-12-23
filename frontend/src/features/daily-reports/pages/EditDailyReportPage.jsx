@@ -1,4 +1,4 @@
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { useEffect, useState } from "react";
 import { PageHeader } from "../../../components/ui/AppUI";
@@ -15,9 +15,13 @@ import { reportActions } from "../utils/reportWorkflow";
 export default function EditDailyReportPage() {
   const { user, can } = useAuth();
   const { id } = useParams(); const [params] = useSearchParams(); const projectId = params.get("project"); const navigate = useNavigate();
-  const query = useDailyReportDetails(projectId, id); const mutation = useDailyReportMutation(({ payload }) => dailyReportsApi.update(projectId, id, payload));
-  const eligible = reportActions({ user, can, report: query.data, hasProjectAccess: true }).edit;
-  const editable = eligible && ![403, 404].includes(query.error?.status);
+  const location = useLocation();
+  const query = useDailyReportDetails(projectId, id);
+  const scope = { projectId, reportId: id };
+  const mutation = useDailyReportMutation(({ payload }) => dailyReportsApi.update(projectId, id, payload), scope);
+  const submitMutation = useDailyReportMutation((reportId) => dailyReportsApi.submit(projectId, reportId), scope);
+  const actions = reportActions({ user, can, report: query.data, hasProjectAccess: true });
+  const editable = actions.edit && ![403, 404].includes(query.error?.status);
   const [opened, setOpened] = useState(null);
   const recordKey = `${user?.company?.id}:${user?.id}:${projectId}:${id}`;
   useEffect(() => { if (editable) setOpened(recordKey); }, [editable, recordKey]);
@@ -33,6 +37,13 @@ export default function EditDailyReportPage() {
     <DailyReportForm key={recordKey} initialValues={query.data} fixedProjectId={projectId} serverEditable={editable}
       submitLabel="Save changes" onSubmit={(_projectId, payload) => mutation.mutateAsync({ payload })}
       onSaved={() => toast.success("Daily report updated.")}
+      openSubmission={location.state?.submitForReview === true}
+      onSubmitForReview={editable && (actions.submit || actions.resubmit) ? submitMutation.mutateAsync : undefined}
+      onSubmitted={() => {
+        toast.success(actions.resubmit ? "Report resubmitted for review." : "Report submitted for review.");
+        navigate(`/daily-reports/${id}?project=${encodeURIComponent(projectId)}`, { replace: true });
+      }}
+      onWorkflowError={() => { void query.refetch(); }}
       onCancel={() => navigate(`/daily-reports/${id}?project=${projectId}`)} />
   </div>;
 }
