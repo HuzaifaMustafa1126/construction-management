@@ -1,7 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useId, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { PageHeader, SectionCard } from "../../../components/ui/AppUI";
+import { AppButton, PageHeader, SectionCard } from "../../../components/ui/AppUI";
 import {
   AppAlert,
   StatCard,
@@ -9,6 +9,7 @@ import {
 } from "../../../components/ui/Controls";
 import { apiMessage } from "../../../api/endpoints";
 import { useAuth } from "../../auth/context/AuthContext";
+import { hasRole } from "../../auth/permissions";
 import { photoActions } from "../../site-photos/utils/photoWorkflow";
 import ProjectScheduleTab from "../components/ProjectScheduleTab";
 import ProjectStatusBadge from "../components/ProjectStatusBadge";
@@ -108,6 +109,7 @@ export default function ProjectDetailsPage() {
 }
 
 function ProjectOverview({ project, projectId, can, user }) {
+  const isClient = hasRole(user, "client");
   return (
     <>
       <div className="project-stats">
@@ -179,7 +181,8 @@ function ProjectOverview({ project, projectId, can, user }) {
       {can("daily_reports.view") && (
         <ProjectDailyReports
           projectId={projectId}
-          canCreate={can("daily_reports.create")}
+          canCreate={!isClient && can("daily_reports.create")}
+          isClient={isClient}
         />
       )}
       {can("photos.view") && (
@@ -213,7 +216,7 @@ function ProjectOverview({ project, projectId, can, user }) {
   );
 }
 
-function ProjectDailyReports({ projectId, canCreate }) {
+function ProjectDailyReports({ projectId, canCreate, isClient }) {
   const reports = useDailyReports(projectId, {
     page: 1,
     per_page: 5,
@@ -244,7 +247,8 @@ function ProjectDailyReports({ projectId, canCreate }) {
     >
       {reports.error && (
         <AppAlert tone="danger">
-          {apiMessage(reports.error, "Daily reports could not be loaded.")}
+          {apiMessage(reports.error, "Daily reports could not be loaded.")}{" "}
+          <AppButton variant="secondary" onClick={() => reports.refetch()}>Retry</AppButton>
         </AppAlert>
       )}
       {reports.isLoading ? (
@@ -258,13 +262,12 @@ function ProjectDailyReports({ projectId, canCreate }) {
               <div className="project-report-content">
                 <h3>{report.title}</h3>
                 <small>
-                  {formatReportDate(report.report_date)} ·{" "}
-                  {report.creator?.name || "—"}
+                  {[formatReportDate(report.report_date), !isClient && report.creator?.name].filter(Boolean).join(" · ")}
                 </small>
                 <p>{report.work_completed || "—"}</p>
               </div>
               <div className="project-report-actions">
-                <ReportStatusBadge status={report.status} />
+                {!isClient && report.status && <ReportStatusBadge status={report.status} />}
                 <Link className="app-button secondary" to={`/daily-reports/${report.id}?project=${projectId}`}>
                   View report
                 </Link>
@@ -309,6 +312,7 @@ function ProjectSitePhotos({ projectId, canUpload }) {
       {photos.error && (
         <AppAlert tone="danger">
           {apiMessage(photos.error, photos.error?.status === 403 ? "You do not have access to these site photos." : "Site photos could not be loaded.")}
+          {" "}<AppButton variant="secondary" onClick={() => photos.refetch()}>Retry</AppButton>
         </AppAlert>
       )}
       {photos.isLoading ? (

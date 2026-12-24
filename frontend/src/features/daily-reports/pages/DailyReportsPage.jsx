@@ -58,42 +58,44 @@ export default function DailyReportsPage() {
     setDraft("");
     commit(readReportListFilters(new URLSearchParams()));
   };
-  const filtered = !!(filters.project_id || filters.search || filters.status || filters.period !== "all");
+  const isClient = hasRole(user, "client");
+  const status = isClient ? "" : filters.status;
+  const filtered = !!(filters.project_id || filters.search || status || filters.period !== "all");
   const allowed = can("daily_reports.view");
   const params = useMemo(() => ({
     ...(filters.project_id ? { project_id: filters.project_id } : {}),
     ...(filters.search ? { search: filters.search } : {}),
-    ...(filters.status ? { status: filters.status } : {}),
+    ...(status ? { status } : {}),
     ...(filters.period !== "all" ? { date_from: filters.date_from, date_to: filters.date_to } : {}),
     page: filters.page, per_page: filters.per_page,
-  }), [filters]);
-  const isClient = hasRole(user, "client");
+  }), [filters, status]);
   const query = useDailyReportCollection(params, allowed && !!user?.id && !!user?.company?.id && !dateError, { retainPage: !isClient });
   const remove = useDailyReportMutation(({ projectId, reportId }) => dailyReportsApi.remove(projectId, reportId));
   const rows = query.data?.data || [];
   const meta = query.data?.meta;
   const denied = !allowed || query.error?.status === 403;
   const pageUnavailable = query.isSuccess && !query.isPlaceholderData && meta?.current_page > meta?.last_page;
-  const selectedProject = rows.find((row) => String(row.project.id) === filters.project_id)?.project;
+  const selectedProject = rows.find((row) => String(row.project?.id) === filters.project_id)?.project;
   const columns = useMemo(() => [
     { id: "report", header: "Report", cell: ({ row }) => <div className="daily-report-title"><strong>{row.original.title}</strong>{row.original.summary && <small className="daily-report-summary">{row.original.summary}</small>}</div> },
-    { id: "project", header: "Project", cell: ({ row }) => row.original.project.name },
+    { id: "project", header: "Project", cell: ({ row }) => row.original.project?.name || "Unavailable" },
     { accessorKey: "report_date", header: "Report date", cell: ({ getValue }) => formatReportDate(getValue()) },
     { accessorKey: "total_workers_present", header: "Workers", cell: ({ getValue }) => getValue() ?? "Unavailable" },
-    { accessorKey: "status", header: "Status", cell: ({ getValue }) => <ReportStatusBadge status={getValue()} /> },
+    ...(!isClient ? [{ accessorKey: "status", header: "Status", cell: ({ getValue }) => getValue() && <ReportStatusBadge status={getValue()} /> }] : []),
     ...(!isClient ? [{ id: "author", header: "Created by", cell: ({ row }) => row.original.creator?.name || "Unavailable" }] : []),
   ], [isClient]);
   const actions = (report) => {
-    if (query.isPlaceholderData) return null;
+    if (query.isPlaceholderData || !report.project?.id) return null;
     const project = `?project=${encodeURIComponent(report.project.id)}`;
     const detail = `/daily-reports/${report.id}`;
+    const state = { reportSearch: buildReportListSearch({ ...filters, status }).toString() };
     const permissions = reportActions({ user, can, report, hasProjectAccess: true });
     if (!permissions.edit && !permissions.remove) {
-      return <Link className="text-action" to={detail + project} aria-label={`View ${report.title}`}>View details</Link>;
+      return <Link className="text-action" to={detail + project} state={state} aria-label={`View ${report.title}`}>View details</Link>;
     }
     return <AppDropdown label={<>Actions<span className="sr-only"> for {report.title}</span></>}>
-      <Link to={detail + project} aria-label={`View ${report.title}`}>View details</Link>
-      {permissions.edit && <Link to={`${detail}/edit${project}`} aria-label={`Edit ${report.title}`}>Edit report</Link>}
+      <Link to={detail + project} state={state} aria-label={`View ${report.title}`}>View details</Link>
+      {permissions.edit && <Link to={`${detail}/edit${project}`} state={state} aria-label={`Edit ${report.title}`}>Edit report</Link>}
       {permissions.remove && <button type="button" aria-label={`Delete ${report.title}`} onClick={(event) => {
         const dropdown = event.currentTarget.closest("details");
         dropdown.open = false;
@@ -109,12 +111,12 @@ export default function DailyReportsPage() {
     } catch (error) { toast.error(apiMessage(error)); }
   };
   return <div className="phase2-page daily-reports-list">
-    <PageHeader title="Daily Site Reports" description="Browse authorized site reports by project, status and report date." action={<div className="button-group">
+    <PageHeader title="Daily Site Reports" description={isClient ? "Browse published reports by project and date." : "Browse authorized site reports by project, status and report date."} action={<div className="button-group">
       {can("daily_reports.create") && !isClient && <Link className="app-button primary" to={`/daily-reports/new${filters.project_id ? `?project=${filters.project_id}` : ""}`}><AppIcon name="add" />New Report</Link>}
       <AppButton variant="secondary" disabled={!allowed || !!dateError || query.isFetching} onClick={() => query.refetch()}>Refresh</AppButton>
     </div>} />
     <SectionCard title="Site reports">
-      <DailyReportFilters filters={filters} selectedProject={selectedProject} draft={draft} onDraft={setDraft} onChange={change} dateError={dateError} onClear={clearFilters} hasFilters={filtered || draft !== "" || filters.page > 1} onSearch={(event) => { event.preventDefault(); if (!dateError && search !== filters.search) commit({ ...filters, search, page: 1 }); }} />
+      <DailyReportFilters filters={filters} isClient={isClient} selectedProject={selectedProject} draft={draft} onDraft={setDraft} onChange={change} dateError={dateError} onClear={clearFilters} hasFilters={filtered || draft !== "" || filters.page > 1} onSearch={(event) => { event.preventDefault(); if (!dateError && search !== filters.search) commit({ ...filters, search, page: 1 }); }} />
       {dateError ? <AppAlert tone="warning">{dateError}</AppAlert> : denied ? <AppAlert tone="info">You do not have permission to view these reports.</AppAlert> : query.isError ? <AppAlert tone="danger">{apiMessage(query.error, "Daily reports could not be loaded.")} <AppButton variant="secondary" onClick={() => query.refetch()} disabled={query.isFetching}>Retry</AppButton></AppAlert> : <>
         <div className="daily-reports-scroll" role="region" aria-label="Daily site reports table" aria-busy={!!query.isFetching} tabIndex={0}>
           <DataTable data={rows} columns={columns} actions={actions} loading={!query.isSuccess} searchable={false} sortable={false} paginated={false} emptyTitle={pageUnavailable ? "This page is no longer available. Use Previous to return to available reports." : query.isPlaceholderData ? "Updating reports…" : filtered ? "No reports match the selected filters." : "No daily site reports available."} />

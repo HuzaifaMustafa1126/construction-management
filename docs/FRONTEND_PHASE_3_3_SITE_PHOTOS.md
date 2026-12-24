@@ -60,3 +60,9 @@ Directory cards use protected thumbnails with backend original fallback. The exi
 Authorized reviewers approve or reject pending photos. Rejection requires feedback. Eligible editors can correct metadata and report association, then explicitly resubmit a rejected photo. Resubmission uses the existing original and saved metadata and replaces the live review fields with the server response. Approval and client publication have separate controls. Deletion uses Laravel soft deletion and retains private files.
 
 Historical rejection feedback is retained in backend audit events. The accepted S5 backend contract exposes current review fields on the photo resource. A dedicated photo history API or interface is outside that contract.
+
+## S5.19 client and dashboard integration
+
+Clients use the existing read-only project preview, gallery and protected detail viewer. The dashboard uses the compact photo collection and requests protected thumbnails with original fallback. Compact rows do not provide workflow status, publication visibility or a new dashboard KPI. View all carries the selected project and date bounds into the gallery.
+
+Photo writes invalidate the company-and-user-scoped collection and the affected project's photo lists, detail and report associations. Dashboard, project and report photo previews observe those same namespaces. Authenticated browser checks for assignment, protected media, refresh behavior and responsive layouts carry into S5.20.

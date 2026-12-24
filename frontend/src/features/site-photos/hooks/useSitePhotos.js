@@ -60,14 +60,12 @@ export function useSitePhotoMutation(action) {
     mutationFn: action,
     retry: false,
     networkMode: "always",
-    onSuccess: (photo) => {
+    onSuccess: (photo, { projectId }) => {
       if (photo?.id && photo?.project_id) {
         client.setQueryData(keys.detail(photo.project_id, photo.id), photo);
       }
-      client.invalidateQueries({ queryKey: keys.root });
-      client.invalidateQueries({ queryKey: ["projects", ...keys.root.slice(1)] });
-      client.invalidateQueries({ queryKey: ["daily-reports", ...keys.root.slice(1)] });
-      client.invalidateQueries({ queryKey: ["dashboard", ...keys.root.slice(1)] });
+      client.invalidateQueries({ queryKey: keys.collection().slice(0, -1) });
+      client.invalidateQueries({ queryKey: keys.project(projectId) });
     },
   });
 }

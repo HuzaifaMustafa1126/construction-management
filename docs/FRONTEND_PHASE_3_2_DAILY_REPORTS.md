@@ -86,3 +86,12 @@ Report details show values from the authorized response, including server workfo
 Internal users can open report history on demand. The timeline preserves server order and pagination and shows retained event labels, dates, actors, transitions and feedback. The main report stays available if history fails.
 
 Approved reports can display that PDF export is currently unavailable. Neither the report response nor the authenticated frontend configuration provides a reliable runtime availability signal. The download component can accept verified availability when a deployment supplies it. It uses the existing binary adapter, filename fallback and temporary object URL cleanup. The frontend does not probe the PDF endpoint, and both backend activation defaults remain disabled pending S5.8.6.
+# S5.19 client and dashboard integration
+
+Assigned clients use the same directory, project previews and detail route. The client role takes precedence on mixed-role accounts. Client views use publishable report data and authorized associated photos, with internal attribution, workflow controls, hours, structured detail and history excluded.
+
+The dashboard uses the existing scoped collection and server pagination. Workers is the stored per-report `total_workers_present` value. Preview rows do not supply publication visibility or company-wide workforce totals. Existing dashboard KPIs and project progress retain their established definitions.
+
+Project previews use the nested report list. Dashboard and directory detail links carry their active search filters for the return path. Report workflow invalidation refreshes the scoped collection, project preview, detail, history and associated photos as applicable. PDF deployment gates remain in force.
+
+S5.20 carries authenticated browser checks for assigned and mixed-role clients, filtered navigation, protected media, mutation refresh, loading and failure states, and responsive layouts.

@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { AppButton, AppIcon, SectionCard } from "../../../components/ui/AppUI";
 import { AppAlert } from "../../../components/ui/Controls";
 import { useAuth } from "../../auth/context/AuthContext";
+import { hasRole } from "../../auth/permissions";
 import { useDailyReportCollection } from "../../daily-reports/hooks/useDailyReports";
 import ReportStatusBadge from "../../daily-reports/components/ReportStatusBadge";
 import { formatReportDate } from "../../daily-reports/utils/reportFormatters";
@@ -42,6 +43,7 @@ export default function DashboardSiteReports({
 function SiteReportsPage({ projectId, projectName, dateFrom, dateTo, period }) {
   const { user, can } = useAuth();
   const allowed = can("daily_reports.view");
+  const isClient = hasRole(user, "client");
   const [page, setPage] = useState(1);
   const allTime = period === "all";
   const validRange = allTime || (!!dateFrom && !!dateTo && dateFrom <= dateTo);
@@ -64,6 +66,7 @@ function SiteReportsPage({ projectId, projectName, dateFrom, dateTo, period }) {
   const denied = !allowed || reports.error?.status === 403;
   const rows = reports.data?.data || [];
   const meta = reports.data?.meta;
+  const reportSearch = buildReportListSearch({ project_id: projectId, period, date_from: dateFrom, date_to: dateTo });
   const pageUnavailable =
     reports.isSuccess && meta?.current_page > meta?.last_page;
   let content;
@@ -83,7 +86,8 @@ function SiteReportsPage({ projectId, projectName, dateFrom, dateTo, period }) {
   } else if (reports.isError) {
     content = (
       <AppAlert tone="danger">
-        Site reports could not be loaded. Please try again later.
+        Site reports could not be loaded.{" "}
+        <AppButton variant="secondary" onClick={() => reports.refetch()}>Retry</AppButton>
       </AppAlert>
     );
   } else if (!reports.isSuccess) {
@@ -113,19 +117,21 @@ function SiteReportsPage({ projectId, projectName, dateFrom, dateTo, period }) {
                   <AppIcon name="reports" />
                 </span>
                 <div className="dashboard-report-copy">
-                  <Link
+                  {report.project?.id ? <Link
                     className="dashboard-report-title"
-                    aria-label={`View report: ${report.title} (${report.project.name})`}
+                    aria-label={`View report: ${report.title}${report.project.name ? ` (${report.project.name})` : ""}`}
                     to={`/daily-reports/${report.id}?project=${encodeURIComponent(report.project.id)}`}
+                    state={{ reportSearch: reportSearch.toString() }}
                   >
                     {report.title}
-                  </Link>
-                  <span className="dashboard-report-project">
+                  </Link> : <strong>{report.title}</strong>}
+                  {report.project?.name && <span className="dashboard-report-project">
                     {report.project.name}
-                  </span>
-                  {report.creator?.name && (
+                  </span>}
+                  {!isClient && report.creator?.name && (
                     <span>By {report.creator.name}</span>
                   )}
+                  {report.total_workers_present != null && <span>Workers: {report.total_workers_present}</span>}
                   {report.summary && (
                     <p className="dashboard-report-summary">{report.summary}</p>
                   )}
@@ -136,7 +142,7 @@ function SiteReportsPage({ projectId, projectName, dateFrom, dateTo, period }) {
                 >
                   {formatReportDate(report.report_date)}
                 </time>
-                <ReportStatusBadge status={report.status} />
+                {!isClient && report.status && <ReportStatusBadge status={report.status} />}
               </li>
             ))}
           </ul>
@@ -191,7 +197,7 @@ function SiteReportsPage({ projectId, projectName, dateFrom, dateTo, period }) {
         allowed && validRange && !denied ? (
           <Link
             className="dashboard-reports-link"
-            to={`/daily-reports?${buildReportListSearch({ project_id: projectId, period, date_from: dateFrom, date_to: dateTo })}`}
+            to={`/daily-reports?${reportSearch}`}
           >
             View all
           </Link>

@@ -157,7 +157,7 @@ function PhotoDetails({ projectId, id }) {
     setBusy(true);
     setNotice("");
     try {
-      await mutation.mutateAsync({ action, payload });
+      await mutation.mutateAsync({ action, payload, projectId });
       close();
       toast.success(success);
       if (intent === "delete") navigate(galleryPath, { replace: true });

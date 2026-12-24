@@ -217,7 +217,8 @@ export function useReportAutosave({
       } catch (error) {
         if (!alive.current || left.current) return false;
         const network = error?.kind === "network" || !error?.status;
-        if (creation.current && (network || error.status >= 500)) {
+        const creationTimedOut = !!creation.current && error?.status === 408;
+        if (creation.current && (network || creationTimedOut || error.status >= 500)) {
           setUncertain({ ...creation.current, message: "The server may have created this draft. Check for an existing report before trying again." });
         } else {
           creation.current = null;
@@ -228,7 +229,8 @@ export function useReportAutosave({
           applyServerErrors(error, context.form.setError);
         }
         paused.current = { key: sentKey, network };
-        setProblem(denied ? "Editing is no longer available for this report."
+        setProblem(creationTimedOut ? "The draft save timed out. Check for an existing report before retrying."
+          : denied ? "Editing is no longer available for this report."
           : network ? "The report has unsynchronized changes."
             : apiMessage(error, "The report could not be saved. Use the save button to retry."));
         setLocal(persist());

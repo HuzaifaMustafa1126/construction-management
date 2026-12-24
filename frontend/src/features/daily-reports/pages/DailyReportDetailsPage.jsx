@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { AppButton, AppModal, ConfirmDialog, PageHeader, SectionCard } from "../../../components/ui/AppUI";
 import { AppAlert, AppTextarea } from "../../../components/ui/Controls";
@@ -20,6 +20,11 @@ import "./dailyReportDetails.css";
 import { REPORT_REVIEW_NOTES_MAX, reportActions, reportReviewPayload } from "../utils/reportWorkflow";
 export default function DailyReportDetailsPage() {
   const { id } = useParams(); const [params] = useSearchParams(); const projectId = params.get("project"); const navigate = useNavigate(); const { can, user } = useAuth();
+  const { state } = useLocation();
+  const reportSearch = typeof state?.reportSearch === "string"
+    ? new URLSearchParams(state.reportSearch).toString()
+    : new URLSearchParams(projectId ? { project: projectId } : {}).toString();
+  const listPath = reportSearch ? `/daily-reports?${reportSearch}` : "/daily-reports";
   const query = useDailyReportDetails(projectId, id);
   const mutate = useDailyReportMutation(({ action, payload }) => action(payload), { projectId, reportId: id });
   const photos = useReportPhotos(projectId, id, !!query.data && !query.error && can("photos.view"));
@@ -95,23 +100,24 @@ export default function DailyReportDetailsPage() {
   }
 
   const remove = async () => {
-    if (await run(() => dailyReportsApi.remove(projectId, id), "Daily report deleted.")) navigate(`/daily-reports?project=${projectId}`);
+    if (await run(() => dailyReportsApi.remove(projectId, id), "Daily report deleted.")) navigate(listPath);
   };
   const publishing = dialog?.kind === "publish";
   const editPath = `/daily-reports/${id}/edit?project=${encodeURIComponent(projectId)}`;
+  const editorState = { reportSearch };
   if (!projectId) return <AppAlert tone="danger">A project reference is required to load this report.</AppAlert>;
   if (query.isLoading) return <div role="status">Loading daily report…</div>;
   if (query.error || !r) return <AppAlert tone="danger">{apiMessage(query.error, query.error?.status === 404 ? "Report not found or unavailable." : "Daily report could not be loaded.")}</AppAlert>;
   return <div className="phase2-page daily-report-details"><PageHeader title={r.title} description={`${r.project?.name || "Project"} · ${formatReportDate(r.report_date)}`} action={<div className="button-group">
-    <Link className="app-button secondary" to={`/daily-reports?project=${projectId}`}>Back</Link>
-    {actions.edit && <Link className="app-button secondary" to={editPath}>Edit report</Link>}
-    {(actions.submit || actions.resubmit) && <Link className="app-button primary" to={editPath} state={{ submitForReview: true }}>{actions.resubmit ? "Resubmit for review" : "Submit for review"}</Link>}
+    <Link className="app-button secondary" to={listPath}>Back</Link>
+    {actions.edit && <Link className="app-button secondary" to={editPath} state={editorState}>Edit report</Link>}
+    {(actions.submit || actions.resubmit) && <Link className="app-button primary" to={editPath} state={{ ...editorState, submitForReview: true }}>{actions.resubmit ? "Resubmit for review" : "Submit for review"}</Link>}
     {actions.review && <AppButton onClick={() => openDialog("review")}>Review</AppButton>}
     {actions.remove && <AppButton variant="danger" onClick={() => openDialog("remove")}>Delete</AppButton>}
     {can("daily_reports.view") && r.status === "approved" && (!client || r.is_client_visible === true) &&
       <ReportPdfDownload key={`${projectId}:${id}`} projectId={projectId} reportId={id} />}
   </div>}/>
-    <div className="project-stats"><section className="stat-card"><small>Status</small><strong><ReportStatusBadge status={r.status}/></strong></section>{typeof r.is_client_visible === "boolean" && <section className="stat-card"><small>Client visibility</small><strong>{r.is_client_visible ? "Visible" : "Internal"}</strong></section>}</div>
+    {!client && <div className="project-stats"><section className="stat-card"><small>Status</small><strong><ReportStatusBadge status={r.status}/></strong></section>{typeof r.is_client_visible === "boolean" && <section className="stat-card"><small>Client visibility</small><strong>{r.is_client_visible ? "Visible" : "Internal"}</strong></section>}</div>}
     {!client && r.status === "changes_required" && r.review_notes && <AppAlert tone="warning"><strong>Changes requested</strong><p>{r.review_notes}</p></AppAlert>}
     <ReportDetailSections report={r} client={client} formatDate={formatReportDate} />
     {!client && <SectionCard title="Report metadata"><dl className="project-overview">

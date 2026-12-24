@@ -16,6 +16,10 @@ export default function EditDailyReportPage() {
   const { user, can } = useAuth();
   const { id } = useParams(); const [params] = useSearchParams(); const projectId = params.get("project"); const navigate = useNavigate();
   const location = useLocation();
+  const detailPath = `/daily-reports/${id}?project=${encodeURIComponent(projectId)}`;
+  const detailState = typeof location.state?.reportSearch === "string"
+    ? { reportSearch: location.state.reportSearch }
+    : undefined;
   const query = useDailyReportDetails(projectId, id);
   const scope = { projectId, reportId: id };
   const mutation = useDailyReportMutation(({ payload }) => dailyReportsApi.update(projectId, id, payload), scope);
@@ -41,9 +45,9 @@ export default function EditDailyReportPage() {
       onSubmitForReview={editable && (actions.submit || actions.resubmit) ? submitMutation.mutateAsync : undefined}
       onSubmitted={() => {
         toast.success(actions.resubmit ? "Report resubmitted for review." : "Report submitted for review.");
-        navigate(`/daily-reports/${id}?project=${encodeURIComponent(projectId)}`, { replace: true });
+        navigate(detailPath, { replace: true, state: detailState });
       }}
       onWorkflowError={() => { void query.refetch(); }}
-      onCancel={() => navigate(`/daily-reports/${id}?project=${projectId}`)} />
+      onCancel={() => navigate(detailPath, { state: detailState })} />
   </div>;
 }

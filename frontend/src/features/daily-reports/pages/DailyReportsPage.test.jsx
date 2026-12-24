@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-const state = vi.hoisted(() => ({ permissions: ["daily_reports.view"], user: { id: 2, company: { id: 1 }, roles: [{ name: "site_supervisor" }] }, projects: { data: { data: [{ id: 10, name: "Tower", code: "T-1" }] } }, reports: {}, mutateAsync: vi.fn(), navigate: vi.fn() }));
+const state = vi.hoisted(() => ({ permissions: ["daily_reports.view"], user: { id: 2, company: { id: 1 }, roles: [{ name: "site_supervisor" }] }, projects: { data: { data: [{ id: 10, name: "Tower", code: "T-1" }] } }, reports: {}, mutateAsync: vi.fn() }));
 vi.mock("../../auth/context/AuthContext", () => ({ useAuth: () => ({ user: state.user, can: (permission) => state.permissions.includes(permission) }) }));
 vi.mock("../hooks/useReportProjectOptions", () => ({ useReportProjectOptions: () => ({ query: state.projects, selected: {}, enabled: true }) }));
 const collection = vi.hoisted(() => vi.fn());
@@ -14,12 +14,12 @@ vi.mock("../hooks/useDailyReports", async (original) => ({
   useDailyReportCollection: (params) => (collection(params), { isSuccess: !state.reports.error, isError: !!state.reports.error, ...state.reports }),
   useDailyReportMutation: () => ({ mutateAsync: state.mutateAsync, isPending: false }),
 }));
-vi.mock("react-router-dom", async (original) => ({ ...(await original()), useNavigate: () => state.navigate }));
 vi.mock("react-toastify", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 const detail = vi.hoisted(() => ({ query: {}, refetch: vi.fn() }));
 vi.mock("../hooks/useDailyReportDetails", () => ({ useDailyReportDetails: () => detail.query }));
 import DailyReportsPage from "./DailyReportsPage";
 import DailyReportDetailsPage from "./DailyReportDetailsPage";
+import EditDailyReportPage from "./EditDailyReportPage";
 import DailyReportForm from "../components/DailyReportForm";
 import ReportPdfDownload from "../components/ReportPdfDownload";
 import { dailyReportsApi } from "../api/dailyReportsApi";
@@ -197,9 +197,9 @@ describe("structured report form", () => {
     expect(onSubmit.mock.calls[0][1].workers).toEqual([]);
     expect(readReportRecovery(reportDraftScope(state.user, null, "automatic-create"), "10")).toBeNull();
   }, 10000);
-  it("checks an uncertain creation and never applies the draft to a matching report", async () => {
+  it.each([{ kind: "network" }, { status: 408, kind: "server" }])("reconciles uncertain creation %j without applying the draft to a matching report", async (error) => {
     const onCreated = vi.fn();
-    const onSubmit = vi.fn().mockRejectedValue({ kind: "network" });
+    const onSubmit = vi.fn().mockRejectedValue(error);
     const list = vi.spyOn(dailyReportsApi, "list").mockResolvedValue({ data: [{ id: 44 }], meta: { total: 1 } });
     render(<MemoryRouter><QueryClientProvider client={new QueryClient()}>
       <DailyReportForm draftId="uncertain-create" fixedProjectId="10" onSubmit={onSubmit} onCreated={onCreated} />
@@ -208,7 +208,13 @@ describe("structured report form", () => {
     await userEvent.type(screen.getByLabelText(/Report title/), "New draft");
     await userEvent.type(screen.getByLabelText(/Completed work/), "Set forms");
     await userEvent.click(screen.getByRole("button", { name: "Save draft" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Check existing reports" }));
+    const reconcile = await screen.findByRole("button", { name: "Check existing reports" });
+    expect(screen.getByRole("button", { name: "Save draft" }).disabled).toBe(true);
+    expect(readReportRecovery(reportDraftScope(state.user, null, "uncertain-create"), "10")).toMatchObject({
+      values: { title: "New draft", work_completed: "Set forms" },
+      uncertain: { projectId: "10", date: "2026-12-23" },
+    });
+    await userEvent.click(reconcile);
     expect(list).toHaveBeenCalledWith("10", { date: "2026-12-23", per_page: 1 });
     expect((await screen.findByRole("link", { name: "View existing report" })).getAttribute("href")).toBe("/daily-reports/44?project=10");
     expect(screen.getByRole("button", { name: "Save draft" }).disabled).toBe(true);
@@ -268,6 +274,52 @@ describe("daily report workflow controls", () => {
     state.mutateAsync.mockImplementation(({ action, payload }) => action(payload));
     return render(view());
   }
+  it.each([
+    ["draft", "Edit report"],
+    ["draft", "Submit for review"],
+    ["changes_required", "Resubmit for review"],
+  ])("restores directory filters for a %s report after %s", async (status, action) => {
+    state.permissions = ["daily_reports.view", "site_reports.update"];
+    const row = { ...report, status, creator: { id: 2, name: "Owner" } };
+    detail.query = { data: row };
+    state.reports = { data: { data: [row], meta: { current_page: 2, last_page: 2, total: 16 } } };
+    state.mutateAsync.mockImplementation(async (input) => {
+      detail.query = { data: typeof input === "object"
+        ? { ...row, ...input.payload }
+        : { ...row, status: "submitted" } };
+      return detail.query.data;
+    });
+    const path = `/daily-reports?project=10&period=custom&date_from=2026-10-01&date_to=2026-10-31&search=Foundation&status=${status}&page=2`;
+    render(<QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/daily-reports" element={<DailyReportsPage />} />
+          <Route path="/daily-reports/:id" element={<DailyReportDetailsPage />} />
+          <Route path="/daily-reports/:id/edit" element={<EditDailyReportPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>);
+    await userEvent.click(screen.getByText("Actions", { selector: "summary" }));
+    await userEvent.click(screen.getByRole("link", { name: "View Foundation" }));
+    await userEvent.click(await screen.findByRole("link", { name: action }));
+    if (action === "Edit report") {
+      fireEvent.change(await screen.findByLabelText(/Report title/), { target: { value: "Foundation corrected" } });
+      await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(state.mutateAsync).toHaveBeenCalledWith({ payload: { title: "Foundation corrected" } }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" }).disabled).toBe(false));
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    } else {
+      const dialog = within(await screen.findByRole("dialog", { name: action }));
+      await userEvent.click(dialog.getByRole("button", { name: action }));
+      await waitFor(() => expect(state.mutateAsync).toHaveBeenCalledWith(18));
+    }
+    const back = await screen.findByRole("link", { name: "Back" });
+    expect(back.getAttribute("href")).toBe(path);
+    await userEvent.click(back);
+    await waitFor(() => expect(collection).toHaveBeenLastCalledWith({
+      project_id: "10", search: "Foundation", status, date_from: "2026-10-01", date_to: "2026-10-31", page: 2, per_page: 15,
+    }));
+  });
   it("preserves zero values, unknown totals and historical material and activity values", () => {
     const pdf = vi.spyOn(dailyReportsApi, "pdf");
     openAs(["company_admin"], {

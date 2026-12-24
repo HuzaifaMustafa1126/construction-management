@@ -5,7 +5,7 @@ import { REPORT_STATUSES } from "../schemas/dailyReportSchema";
 import { humanize } from "../utils/reportFormatters";
 import { useReportProjectOptions } from "../hooks/useReportProjectOptions";
 
-export default function DailyReportFilters({ filters, draft, onDraft, onChange, onSearch, onClear, hasFilters, dateError, selectedProject }) {
+export default function DailyReportFilters({ filters, draft, onDraft, onChange, onSearch, onClear, hasFilters, dateError, selectedProject, isClient }) {
   const lookup = useReportProjectOptions(filters.project_id);
   const rows = lookup.pending || lookup.query.isError ? [] : lookup.query.data?.data || [];
   const selected = lookup.selected.data || selectedProject;
@@ -22,9 +22,9 @@ export default function DailyReportFilters({ filters, draft, onDraft, onChange, 
         menuMessage={lookup.enabled && lookup.query.data?.meta?.total > rows.length ? "More projects are available. Type to refine your search." : undefined}
       />
       <AppInput label="Search title" value={draft} onChange={(event) => onDraft(event.target.value)} placeholder="Report title" maxLength={255} />
-      <AppSelect label="Status" value={filters.status} onChange={(event) => onChange("status", event.target.value)}>
+      {!isClient && <AppSelect label="Status" value={filters.status} onChange={(event) => onChange("status", event.target.value)}>
         <option value="">All statuses</option>{REPORT_STATUSES.map((status) => <option key={status} value={status}>{humanize(status)}</option>)}
-      </AppSelect>
+      </AppSelect>}
       <AppSelect label="Period" value={filters.period} onChange={(event) => onChange("period", event.target.value)}>
         <option value="all">All time</option><option value="month">This month</option><option value="custom">Custom period</option>
       </AppSelect>
