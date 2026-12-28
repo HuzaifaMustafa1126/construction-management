@@ -563,3 +563,27 @@ again after rendering and before creating the bounded-byte response. Publication
 or permission changes at that point discard the document. This is a point-in-time
 delivery check; previously downloaded documents remain with their recipients.
 The workspace is removed before returning the PDF bytes, including on failures.
+
+### Company document settings foundation
+
+`company_document_settings` stores one set of validated presentation overrides per
+company and document type. The registry currently defines only
+`daily_site_report` and `daily_site_report_premium`, schema version 1. Settings
+have a separate revision. A missing record resolves to defaults at revision 0.
+An actual save starts at revision 1. Repeated saves of the same effective settings
+leave the revision alone. Reset clears overrides and keeps the row with an
+incremented revision when it changes the stored state. An invalid stored
+configuration returns the complete defaults and retains its revision for recovery.
+Reads do not write or repair records.
+
+The domain service requires an active same-company administrator with
+`company.view` and also `company.update` for writes. Client-role accounts are
+excluded. Save and reset are audited in the write transaction. The company
+foreign key follows the existing restrictive hard-delete pattern.
+
+Future rendering must first resolve authorized report information, then the
+supported template, then apply company presentation settings to authorized
+optional sections and enforce the existing PDF runtime limits. Presentation
+settings can only hide eligible content. Free-text headings, subtitles and
+footers are internal until a separate client branding policy is approved. The
+settings foundation does not yet participate in PDF rendering.

@@ -3,15 +3,193 @@
 namespace Tests\Feature;
 
 use App\Models\Company;
+use App\Models\CompanyDocumentSetting;
 use App\Models\User;
+use App\Services\CompanyDocumentSettingsService;
+use App\Services\DocumentTemplateRegistry;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class CompanyTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_document_settings_migration_rolls_back_without_changing_existing_companies(): void
+    {
+        $company = Company::factory()->create();
+        $before = $company->refresh()->getRawOriginal();
+        $migration = require database_path('migrations/2026_12_29_090000_create_company_document_settings_table.php');
+        try {
+            $migration->down();
+            $this->assertFalse(Schema::hasTable('company_document_settings'));
+        } finally {
+            $migration->up();
+        }
+
+        $this->assertSame($before, $company->refresh()->getRawOriginal());
+        $this->assertTrue(Schema::hasColumns('company_document_settings', ['id', 'company_id', 'document_type', 'template_id', 'schema_version', 'overrides', 'revision', 'created_at', 'updated_at']));
+        $this->assertTrue(Schema::hasIndex('company_document_settings', ['company_id', 'document_type'], 'unique'));
+        $this->assertDatabaseCount('company_document_settings', 0);
+    }
+
+    public function test_document_settings_are_scoped_revisioned_and_audited_without_resetting_revision_history(): void
+    {
+        $company = Company::factory()->create();
+        $other = Company::factory()->create();
+        $actor = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $otherActor = User::factory()->for($other)->create(['status' => User::STATUS_ACTIVE]);
+        $this->grantRole($actor, 'company_admin');
+        $this->grantRole($otherActor, 'company_admin');
+        $service = app(CompanyDocumentSettingsService::class);
+        $type = 'daily_site_report';
+        $template = 'daily_site_report_premium';
+
+        $this->asDocumentSettingsCompany($company, function () use ($actor, $service, $type, $template): void {
+            $default = $service->resolve($actor, $type);
+            $this->assertSame(0, $default['revision']);
+            $this->assertTrue($default['using_defaults']);
+            $this->assertSame($default, $service->reset($actor, $type, 0));
+            $this->assertDatabaseCount('company_document_settings', 0);
+            $settings = $default['settings'];
+            $settings['branding']['primary_color'] = '#aa00bc';
+            $settings['sections'] = array_reverse($settings['sections']);
+            $settings['sections'][0]['visible'] = false;
+
+            $saved = $service->save($actor, $type, $template, 1, $settings, 0);
+            $this->assertSame(1, $saved['revision']);
+            $this->assertSame('#AA00BC', $saved['settings']['branding']['primary_color']);
+            $this->assertSame($settings['sections'], $saved['settings']['sections']);
+            $this->assertSame($saved, $service->save($actor, $type, $template, 1, $settings, 1));
+            $this->assertSame($saved, $service->resolve($actor, $type));
+            $this->assertSame(['branding', 'sections'], array_keys(CompanyDocumentSetting::query()->firstOrFail()->overrides));
+            $this->assertSame(1, $actor->company->documentSettings()->count());
+            $this->assertDatabaseHas('activity_log', ['event' => 'company.document_settings_saved', 'causer_id' => $actor->id]);
+            $audit = DB::table('activity_log')->where('event', 'company.document_settings_saved')->first();
+            $this->assertSame(['branding.primary_color', 'sections'], json_decode($audit->properties, true)['changed_keys']);
+        });
+
+        $this->asDocumentSettingsCompany($other, function () use ($service, $actor, $otherActor, $type, $template): void {
+            $this->assertThrows(fn () => $service->resolve($actor, $type), AuthorizationException::class);
+            $default = $service->resolve($otherActor, $type);
+            $this->assertSame(0, $default['revision']);
+            $this->assertSame(0, CompanyDocumentSetting::query()->count());
+            $settings = $default['settings'];
+            $settings['photographs']['columns'] = 1;
+            $this->assertSame(1, $service->save($otherActor, $type, $template, 1, $settings, 0)['revision']);
+        });
+
+        $this->asDocumentSettingsCompany($company, function () use ($actor, $service, $type, $template): void {
+            $before = $service->resolve($actor, $type);
+            $this->assertSame('#AA00BC', $before['settings']['branding']['primary_color']);
+            $this->assertSame(2, $before['settings']['photographs']['columns']);
+            $invalid = $before['settings'];
+            $invalid['photographs']['columns'] = 3;
+            $this->assertThrows(fn () => $service->save($actor, $type, $template, 1, $invalid, 1), ValidationException::class);
+            $this->assertSame($before, $service->resolve($actor, $type));
+
+            $reset = $service->reset($actor, $type, 1);
+            $this->assertTrue($reset['using_defaults']);
+            $this->assertSame(2, $reset['revision']);
+            $this->assertSame($reset, $service->reset($actor, $type, 2));
+            $this->assertDatabaseHas('activity_log', ['event' => 'company.document_settings_reset', 'causer_id' => $actor->id]);
+            try {
+                $service->save($actor, $type, $template, 1, $before['settings'], 1);
+                $this->fail('A revision from before reset must not be accepted.');
+            } catch (HttpException $exception) {
+                $this->assertSame(412, $exception->getStatusCode());
+            }
+            $this->assertSame($reset, $service->resolve($actor, $type));
+        });
+    }
+
+    public function test_document_settings_reject_unknown_and_unapproved_configuration(): void
+    {
+        $registry = app(DocumentTemplateRegistry::class);
+        $type = 'daily_site_report';
+        $template = 'daily_site_report_premium';
+        $definition = $registry->definition($type);
+        $defaults = $definition['defaults'];
+        $this->assertSame(['report_identity', 'project_information', 'work_summary'], $definition['mandatory_sections']);
+        $this->assertSame($defaults, $registry->normalize($type, $template, 1, $defaults));
+        $this->assertThrows(fn () => $registry->definition('invoice'), ValidationException::class);
+        $this->assertThrows(fn () => $registry->normalize($type, 'unsupported', 1, $defaults), ValidationException::class);
+        $this->assertThrows(fn () => $registry->normalize($type, $template, '1', $defaults), ValidationException::class);
+        foreach ([
+            'header.style' => 'display:none',
+            'branding.primary_color' => '#abc',
+            'header.heading' => str_repeat('A', 81),
+            'header.subtitle' => str_repeat('A', 121),
+            'footer.text' => str_repeat('A', 161),
+            'header.show_company_information' => 'true',
+            'header.show_logo' => true,
+            'header.report_date' => 'custom',
+            'footer.page_numbering' => 'custom',
+            'formatting.typography' => 'custom',
+            'photographs.columns' => '2',
+            'sections.0.id' => 'work_summary',
+            'sections.0.visible' => 0,
+            'sections.1.id' => 'site_conditions',
+            'header.unapproved_markup' => '<script>',
+        ] as $field => $value) {
+            $settings = $defaults;
+            data_set($settings, $field, $value);
+            $this->assertThrows(fn () => $registry->normalize($type, $template, 1, $settings), ValidationException::class);
+        }
+        $settings = $defaults;
+        $settings['header']['heading'] = '<script>';
+        $this->assertThrows(fn () => $registry->normalize($type, $template, 1, $settings), ValidationException::class);
+    }
+
+    public function test_document_settings_fail_closed_to_defaults_for_invalid_storage_and_deny_unauthorized_actors(): void
+    {
+        $company = Company::factory()->create();
+        $owner = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $mixed = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $staff = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $ownerRole = $this->grantRole($owner, 'company_admin');
+        $this->grantRole($mixed, 'company_admin');
+        $this->grantRole($mixed, 'client');
+        $this->grantRole($staff, 'site_supervisor');
+        $service = app(CompanyDocumentSettingsService::class);
+
+        $this->asDocumentSettingsCompany($company, function () use ($company, $owner, $ownerRole, $mixed, $staff, $service): void {
+            $type = 'daily_site_report';
+            $this->assertThrows(fn () => $service->resolve($mixed, $type), AuthorizationException::class);
+            $this->assertThrows(fn () => $service->reset($mixed, $type, 0), AuthorizationException::class);
+            $this->assertThrows(fn () => $service->resolve($staff, $type), AuthorizationException::class);
+            DB::table('company_document_settings')->insert([
+                'company_id' => $company->id, 'document_type' => $type, 'template_id' => 'daily_site_report_premium',
+                'schema_version' => 1, 'revision' => 5, 'overrides' => '{"header":{"unknown_key":true}}',
+            ]);
+            $settings = $service->resolve($owner, $type);
+            $this->assertFalse($settings['stored_settings_valid']);
+            $this->assertTrue($settings['using_defaults']);
+            $this->assertSame(5, $settings['revision']);
+            $this->assertSame(['header' => ['unknown_key' => true]], CompanyDocumentSetting::query()->firstOrFail()->overrides);
+            $this->assertSame(6, $service->reset($owner, $type, 5)['revision']);
+            $ownerRole->revokePermissionTo('company.update');
+            $owner->unsetRelation('roles')->unsetRelation('permissions');
+            $this->assertSame(6, $service->resolve($owner, $type)['revision']);
+            $this->assertThrows(fn () => $service->reset($owner, $type, 6), AuthorizationException::class);
+        });
+        $this->assertThrows(fn () => $service->resolve($owner, 'daily_site_report'), AuthorizationException::class);
+    }
+
+    private function asDocumentSettingsCompany(Company $company, \Closure $callback): void
+    {
+        setPermissionsTeamId($company->id);
+        try {
+            $this->withinCompany($company, $callback);
+        } finally {
+            setPermissionsTeamId(null);
+        }
+    }
 
     public function test_companies_table_has_the_required_schema(): void
     {

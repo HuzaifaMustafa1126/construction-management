@@ -89,6 +89,11 @@ class Company extends Model
         return $this->hasMany(DailySiteReport::class);
     }
 
+    public function documentSettings(): HasMany
+    {
+        return $this->hasMany(CompanyDocumentSetting::class);
+    }
+
     public function sitePhotos(): HasMany
     {
         return $this->hasMany(SitePhoto::class);
