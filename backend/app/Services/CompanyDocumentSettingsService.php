@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class CompanyDocumentSettingsService
@@ -21,6 +22,43 @@ class CompanyDocumentSettingsService
     {
         Gate::forUser($actor)->authorize('viewAny', CompanyDocumentSetting::class);
         $definition = $this->registry->definition($documentType);
+
+        return DB::transaction(function () use ($documentType, $definition): array {
+            $this->requireTable();
+
+            return $this->read($documentType, $definition);
+        });
+    }
+
+    /** Call only after authorizing the report recipient, inside the PDF snapshot transaction. */
+    public function forAuthorizedReport(int $companyId, bool $client): array
+    {
+        abort_unless($this->tenant->hasCompany() && $companyId === $this->tenant->companyId(), 403);
+        $type = 'daily_site_report';
+        $definition = $this->registry->definition($type);
+
+        $presentation = Schema::hasTable('company_document_settings')
+            ? $this->read($type, $definition)
+            : $this->effective($type, $definition, null);
+
+        if ($client) {
+            foreach (['header' => ['heading', 'subtitle'], 'footer' => ['text', 'show_company_contacts']] as $group => $fields) {
+                foreach ($fields as $field) {
+                    $presentation['settings'][$group][$field] = $definition['defaults'][$group][$field];
+                }
+            }
+        }
+
+        return $presentation;
+    }
+
+    private function requireTable(): void
+    {
+        abort_unless(Schema::hasTable('company_document_settings'), 503, 'Company document settings require the database migration.');
+    }
+
+    private function read(string $documentType, array $definition): array
+    {
         $record = CompanyDocumentSetting::query()->useWritePdo()->where('document_type', $documentType)->first();
 
         return $this->effective($documentType, $definition, $record);
@@ -82,6 +120,8 @@ class CompanyDocumentSettingsService
     private function persist(User $actor, string $documentType, array $definition, array $settings, int $expectedRevision, string $event): array
     {
         return DB::transaction(function () use ($actor, $documentType, $definition, $settings, $expectedRevision, $event): array {
+            $this->requireTable();
+
             // The tenant parent exists even before the first settings row and serializes its creation.
             $company = Company::query()->whereKey($this->tenant->companyId())
                 ->where('status', Company::STATUS_ACTIVE)->lockForUpdate()->first();

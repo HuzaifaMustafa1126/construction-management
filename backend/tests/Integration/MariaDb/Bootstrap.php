@@ -79,8 +79,8 @@ function bootstrapMariaDb(string $directory): array
     $expected = array_map(fn ($path) => basename($path, '.php'), glob('database/migrations/*.php'));
     sort($expected);
     $engines = $db->select("SELECT DISTINCT ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'");
-    if (count($expected) !== 50 || $actual !== $expected || array_column($engines, 'engine') !== ['InnoDB']) {
-        throw new RuntimeException('Expected the complete 50-migration InnoDB testing schema.');
+    if (count($expected) !== 51 || $actual !== $expected || array_column($engines, 'engine') !== ['InnoDB']) {
+        throw new RuntimeException('Expected the complete 51-migration InnoDB testing schema.');
     }
 
     return [$app, $db, $server];

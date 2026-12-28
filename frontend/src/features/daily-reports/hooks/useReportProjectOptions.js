@@ -10,17 +10,32 @@ export function useReportProjectOptions(projectId) {
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
   const term = search.trim();
-  useEffect(() => { const timer = setTimeout(() => setDebounced(term), 250); return () => clearTimeout(timer); }, [term]);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(term), 250);
+    return () => clearTimeout(timer);
+  }, [term]);
   const enabled = can("projects.view") && !!user?.id && !!user?.company?.id;
   const query = useQuery({
     queryKey: [...keys.root, "report-filter-options", debounced],
-    queryFn: ({ signal }) => projectsApi.list({ search: debounced, page: 1, per_page: 50, sort: "name", direction: "asc" }, signal),
-    enabled, retry: false,
+    queryFn: ({ signal }) =>
+      projectsApi.list(
+        {
+          search: debounced,
+          page: 1,
+          per_page: 50,
+          sort: "name",
+          direction: "asc",
+        },
+        signal,
+      ),
+    enabled,
+    retry: false,
   });
   const selected = useQuery({
     queryKey: keys.detail(projectId),
     queryFn: ({ signal }) => projectsApi.get(projectId, signal),
-    enabled: enabled && !!projectId, retry: false,
+    enabled: enabled && !!projectId,
+    retry: false,
   });
   return { query, selected, enabled, setSearch, pending: term !== debounced };
 }

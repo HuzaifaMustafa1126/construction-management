@@ -13,6 +13,11 @@ use Illuminate\Support\Facades\DB;
 
 class DailySiteReportPdfData
 {
+    public const DEFAULT_SECTION_LAYOUT = [
+        'site_conditions', 'reported_progress', 'work_summary', 'work_activities', 'workforce',
+        'materials', 'observations', 'review_information', 'site_photographs',
+    ];
+
     public function __construct(private readonly DailySiteReportPdfAuthorization $authorization) {}
 
     /**
@@ -20,9 +25,9 @@ class DailySiteReportPdfData
      * A future delivery service must resolve images and render outside this transaction,
      * then reauthorize and verify visibility before sending the PDF.
      */
-    public function build(?User $actor, int $projectId, int $reportId): array
+    public function build(?User $actor, int $projectId, int $reportId, bool $includePhotoIds = true): array
     {
-        return DB::transaction(function () use ($actor, $projectId, $reportId): array {
+        return DB::transaction(function () use ($actor, $projectId, $reportId, $includePhotoIds): array {
             $report = $this->authorization->authorize($actor, $projectId, $reportId);
             $client = $actor->hasRole('client');
             $companyFields = ['name'];
@@ -49,7 +54,7 @@ class DailySiteReportPdfData
             if (! $client) {
                 $data = $this->internalDetail($actor, $report, $data, $workers);
             }
-            if ($actor->can('photos.view')) {
+            if ($includePhotoIds && $actor->can('photos.view')) {
                 $data['photo_ids'] = $this->authorizedPhotos($actor, $report)->pluck('id')->all();
             }
 

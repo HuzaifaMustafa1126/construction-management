@@ -67,19 +67,26 @@
     <div class="field wrap"><span class="label">Project</span> &nbsp; {{ $project['name'] }}</div>
     <div class="field wrap"><span class="label">Project code</span> &nbsp; {{ $display($project['code']) }}</div>
 
+    @foreach($presentation['section_layout'] ?? \App\Services\DailySiteReportPdfData::DEFAULT_SECTION_LAYOUT as $section)
+        @switch($section)
+            @case('site_conditions')
     <h2>Site conditions</h2>
     <div class="field wrap"><span class="label">Weather</span> &nbsp; {{ $display($report['weather_conditions']) }}</div>
     <div class="field wrap"><span class="label">Temperature</span> &nbsp; {{ $report['temperature'] !== null && $report['temperature'] !== '' ? $report['temperature'].' °C' : $missing }}</div>
+                @break
+            @case('reported_progress')
     @if($report['progress_percentage'] !== null)
         <div class="field"><span class="label">Report progress</span> &nbsp; {{ $report['progress_percentage'] }}%</div>
     @endif
-
+                @break
+            @case('work_summary')
     <h2>Work summary</h2>
     <h3>Work completed</h3>
     <p class="narrative wrap">{{ $display($report['work_completed']) }}</p>
     <h3>Work in progress</h3>
     <p class="narrative wrap">{{ $display($report['work_in_progress']) }}</p>
-
+                @break
+            @case('work_activities')
     @isset($activities)
         <h2>Work activities</h2>
         @if(count($activities))
@@ -143,7 +150,8 @@
             <p class="empty">No activities recorded.</p>
         @endif
     @endisset
-
+                @break
+            @case('workforce')
     <h2>Workforce</h2>
     @if(count($workers))
         <table>
@@ -177,7 +185,8 @@
     @if($showHours)
         <p class="total">Total man-hours: {{ $display($report['total_man_hours']) }}</p>
     @endif
-
+                @break
+            @case('materials')
     @isset($materials)
         <h2>Material usage</h2>
         @if(count($materials))
@@ -224,23 +233,8 @@
             <p class="empty">No materials recorded.</p>
         @endif
     @endisset
-
-    @php
-        $observationFields = ['issues' => 'Issues', 'delays' => 'Delays', 'delay_reason' => 'Delay reason', 'general_notes' => 'General notes', 'safety_notes' => 'Safety notes', 'visitor_notes' => 'Visitor notes'];
-        $observations = array_intersect_key($observationFields, $report);
-    @endphp
-    @if($observations)
-        <h2>Observations</h2>
-        @foreach($observations as $field => $label)
-            @if(mb_strlen((string) $report[$field]) > 160 || str_contains((string) $report[$field], "\n"))
-                <h3>{{ $label }}</h3>
-                <p class="narrative wrap">{{ $display($report[$field]) }}</p>
-            @else
-                <div class="field wrap"><span class="label">{{ $label }}</span> &nbsp; {{ $display($report[$field]) }}</div>
-            @endif
-        @endforeach
-    @endif
-
+                @break
+            @case('review_information')
     @php
         $approvalFields = ['creator_name' => 'Prepared by', 'submitter_name' => 'Submitted by', 'submitted_at' => 'Submitted at', 'reviewer_name' => 'Reviewed by', 'reviewed_at' => 'Reviewed at', 'review_notes' => 'Review notes'];
         $approval = array_intersect_key($approvalFields, $report);
@@ -256,6 +250,8 @@
             @endif
         @endforeach
     @endif
+                @break
+            @case('site_photographs')
     @if(!empty($photos))
         <h2>Site Photographs</h2>
         @foreach(array_chunk($photos, 2, true) as $pair)
@@ -293,5 +289,34 @@
             @endforeach
         @endforeach
     @endif
+                @break
+            @case('observations')
+            @case('issues_and_delays')
+            @case('safety_notes')
+            @case('visitor_notes')
+            @case('general_notes')
+    @php
+        $observationFields = ['issues' => 'Issues', 'delays' => 'Delays', 'delay_reason' => 'Delay reason', 'general_notes' => 'General notes', 'safety_notes' => 'Safety notes', 'visitor_notes' => 'Visitor notes'];
+        $observationFields = match ($section) {
+            'issues_and_delays' => array_intersect_key($observationFields, array_flip(['issues', 'delays', 'delay_reason'])),
+            'safety_notes', 'visitor_notes', 'general_notes' => [$section => $observationFields[$section]],
+            default => $observationFields,
+        };
+        $observations = array_intersect_key($observationFields, $report);
+    @endphp
+    @if($observations)
+        @if($section === 'observations')<h2>Observations</h2>@endif
+        @foreach($observations as $field => $label)
+            @if(mb_strlen((string) $report[$field]) > 160 || str_contains((string) $report[$field], "\n"))
+                <h3>{{ $label }}</h3>
+                <p class="narrative wrap">{{ $display($report[$field]) }}</p>
+            @else
+                <div class="field wrap"><span class="label">{{ $label }}</span> &nbsp; {{ $display($report[$field]) }}</div>
+            @endif
+        @endforeach
+    @endif
+                @break
+        @endswitch
+    @endforeach
 </body>
 </html>

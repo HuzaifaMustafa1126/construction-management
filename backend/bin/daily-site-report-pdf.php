@@ -55,7 +55,7 @@ try {
     $imageMs = (hrtime(true) - $start) / 1e6;
     abort_if(DailySiteReportPdfWorkspace::bytes($workspace) > $limits['workspace_bytes'], 422);
     $start = hrtime(true);
-    $pdf = app('dompdf.wrapper')->loadView('pdf.daily-site-report', $input['data'] + ['photos' => $images['photos']]);
+    $pdf = app('dompdf.wrapper')->loadView('pdf.daily-site-report', $input['data'] + ['photos' => $images['photos'], 'presentation' => $input['presentation'] ?? null]);
     $pdf->render();
     DailySiteReportPdfPageNumbers::apply($pdf->getDomPDF());
     $bytes = $pdf->output();

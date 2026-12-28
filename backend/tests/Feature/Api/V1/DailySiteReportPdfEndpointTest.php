@@ -9,6 +9,7 @@ use App\Models\SitePhoto;
 use App\Models\User;
 use App\Services\DailySiteReportPdfProcess;
 use App\Services\DailySiteReportPdfWorkspace;
+use App\Services\DocumentTemplateRegistry;
 use App\Services\SitePhotoDerivativeFiles;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -55,6 +56,8 @@ class DailySiteReportPdfEndpointTest extends TestCase
         {
             public array $metrics = [];
 
+            public array $input = [];
+
             public $after = null;
 
             public int $requestStarted = 0;
@@ -62,6 +65,7 @@ class DailySiteReportPdfEndpointTest extends TestCase
             public function run(string $workspace, int $deadline, string $manifestDigest): array
             {
                 $preparation = $this->requestStarted ? (hrtime(true) - $this->requestStarted) / 1e6 : 0;
+                $this->input = json_decode(file_get_contents($workspace.DIRECTORY_SEPARATOR.'input.json'), true, flags: JSON_THROW_ON_ERROR);
                 $this->metrics = parent::run($workspace, $deadline, $manifestDigest);
                 $this->metrics['request_to_child_ms'] = $preparation;
                 if ($this->after !== null) {
@@ -88,6 +92,73 @@ class DailySiteReportPdfEndpointTest extends TestCase
         DB::table('daily_site_reports')->where('id', $this->report->id)->update(['work_completed' => str_repeat("Long synthetic work narrative.\n", 240).'NARRATIVEEND']);
         $this->sample('multipage', $this->admin, ['NARRATIVEEND']);
         $this->assertGreaterThan(2, $this->process->metrics['pages']);
+    }
+
+    public function test_company_settings_filter_the_existing_render_snapshot_without_expanding_client_access(): void
+    {
+        $type = 'daily_site_report';
+        $definition = app(DocumentTemplateRegistry::class)->definition($type);
+        $settings = $definition['defaults'];
+        $settings['header']['heading'] = 'Internal heading';
+        $settings['footer']['text'] = 'Internal footer';
+        $settings['footer']['show_company_contacts'] = true;
+        $settings['sections'] = array_reverse($settings['sections']);
+        foreach ($settings['sections'] as &$section) {
+            if (in_array($section['id'], ['issues_and_delays', 'site_photographs'], true)) {
+                $section['visible'] = false;
+            }
+        }
+        unset($section);
+        $this->photo('SUPPRESSED PHOTO', true);
+        $url = "/api/v1/company/document-settings/{$type}";
+        $other = Company::factory()->create();
+        DB::table('company_document_settings')->insert([
+            'company_id' => $other->id, 'document_type' => $type, 'template_id' => $definition['template_id'],
+            'schema_version' => 1, 'revision' => 9,
+            'overrides' => json_encode(['header' => ['heading' => 'Other company heading']], JSON_THROW_ON_ERROR),
+        ]);
+        $this->request($this->admin)->assertOk();
+        $this->assertSame(0, $this->process->input['presentation']['revision']);
+        $this->assertSame($definition['defaults'], $this->process->input['presentation']['settings']);
+
+        $this->putJson($url, ['template_id' => $definition['template_id'], 'schema_version' => 1, 'settings' => $settings],
+            ['If-Match' => '"0"'])->assertOk();
+
+        $this->sample('customized', $this->admin, ['Synthetic project', 'Synthetic report', 'Completed synthetic work'],
+            ['PRIVATE ISSUE', 'SUPPRESSED PHOTO']);
+        $this->assertSame(1, $this->process->input['presentation']['revision']);
+        $this->assertSame($settings, $this->process->input['presentation']['settings']);
+        $this->assertSame([
+            'work_summary', 'review_information', 'general_notes', 'visitor_notes', 'safety_notes',
+            'materials', 'work_activities', 'workforce', 'reported_progress', 'site_conditions',
+        ], $this->process->input['presentation']['section_layout']);
+        $this->assertSame([], $this->process->input['images']);
+
+        $this->sample('customized-client', $this->actor('client', true), ['Daily Site Report', 'Completed synthetic work'],
+            ['Internal heading', 'Internal footer', 'PRIVATE ISSUE', 'PRIVATE CONTACT', 'SUPPRESSED PHOTO']);
+        $input = $this->process->input;
+        $this->assertSame('Daily Site Report', $input['presentation']['settings']['header']['heading']);
+        $this->assertNull($input['presentation']['settings']['footer']['text']);
+        $this->assertArrayNotHasKey('address', $input['data']['company']);
+        $this->assertArrayNotHasKey('activities', $input['data']);
+        $this->assertArrayNotHasKey('materials', $input['data']);
+        $this->assertArrayNotHasKey('total_man_hours', $input['data']['report']);
+
+        $this->process->after = fn () => DB::table('company_document_settings')->where('company_id', $this->company->id)->update(['revision' => 2]);
+        $this->request($this->admin)->assertConflict();
+        $this->assertClean();
+    }
+
+    public function test_pdf_uses_previous_defaults_before_settings_migration(): void
+    {
+        Schema::drop('company_document_settings');
+        Sanctum::actingAs($this->admin);
+        $url = '/api/v1/company/document-settings/daily_site_report';
+        $this->getJson($url)->assertServiceUnavailable();
+        $this->deleteJson($url, [], ['If-Match' => '"0"'])->assertServiceUnavailable();
+        $this->sample('before-settings-migration', $this->admin, ['PRIVATE ISSUE', 'Completed synthetic work']);
+        $this->assertSame(0, $this->process->input['presentation']['revision']);
+        $this->assertFalse(Schema::hasTable('company_document_settings'));
     }
 
     public function test_report_resources_advertise_pdf_only_when_scoped_eligible_and_enabled(): void
@@ -378,15 +449,19 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $this->assertStringStartsWith('%PDF-', $bytes);
         $this->assertMatchesRegularExpression('/startxref\s+\d+\s+%%EOF\s*\z/', $bytes);
         $text = $bytes;
-        preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $bytes, $streams);
-        foreach ($streams[1] as $stream) {
-            $text .= @gzuncompress($stream) ?: '';
+        // Use the declared lengths so large image/font streams cannot exhaust the regex backtracking limit.
+        $offset = 0;
+        while (preg_match('/\/Length (\d+)\s*>>\Rstream\R/', $bytes, $stream, PREG_OFFSET_CAPTURE, $offset)) {
+            $streamStart = $stream[0][1] + strlen($stream[0][0]);
+            $length = (int) $stream[1][0];
+            $text .= @gzuncompress(substr($bytes, $streamStart, $length)) ?: '';
+            $offset = $streamStart + $length;
         }
         foreach ($expected as $value) {
-            $this->assertStringContainsString(mb_convert_encoding($value, 'UTF-16BE', 'UTF-8'), $text);
+            $this->assertTrue(str_contains($text, mb_convert_encoding($value, 'UTF-16BE', 'UTF-8')), "PDF text missing: {$value}");
         }
         foreach ($excluded as $value) {
-            $this->assertStringNotContainsString(mb_convert_encoding($value, 'UTF-16BE', 'UTF-8'), $text);
+            $this->assertFalse(str_contains($text, mb_convert_encoding($value, 'UTF-16BE', 'UTF-8')), "Unexpected PDF text: {$value}");
         }
         if (str_contains($name, 'photos')) {
             $this->assertStringContainsString('/Subtype /Image', $bytes);

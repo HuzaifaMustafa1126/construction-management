@@ -20,6 +20,83 @@ class CompanyTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_document_settings_api_authorizes_validates_and_preserves_revision_and_audit_history(): void
+    {
+        $url = '/api/v1/company/document-settings/daily_site_report';
+        $company = Company::factory()->create();
+        $owner = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $this->grantRole($owner, 'company_admin');
+        $other = User::factory()->for(Company::factory())->create(['status' => User::STATUS_ACTIVE]);
+        $this->grantRole($other, 'company_admin');
+
+        $this->actingAs($owner);
+        $defaults = $this->getJson($url)->assertOk()->assertHeader('ETag', '"0"')
+            ->assertJsonPath('data.revision', 0)
+            ->assertJsonPath('data.mandatory_sections', ['report_identity', 'project_information', 'work_summary'])->json('data');
+        $this->assertSame([1, 2], $defaults['options']['photographs.columns']);
+        $this->assertSame($defaults['defaults'], $defaults['settings']);
+        $this->assertDatabaseCount('company_document_settings', 0);
+
+        $input = array_intersect_key($defaults, array_flip(['settings', 'template_id', 'schema_version']));
+        $input['settings']['branding']['primary_color'] = '#aabbcc';
+        $match = ['If-Match' => '"0"'];
+        $this->putJson($url, $input)->assertStatus(428);
+        $this->deleteJson($url)->assertStatus(428);
+        foreach (['0', 'W/"0"', '*', '"0", "1"', '"999999999999999999999999"'] as $header) {
+            $this->putJson($url, $input, ['If-Match' => $header])->assertBadRequest();
+        }
+        $this->putJson($url, $input + ['company_id' => $other->company_id], $match)
+            ->assertUnprocessable()->assertJsonValidationErrors('company_id');
+        $invalid = $input;
+        $invalid['settings']['sections'][0]['id'] = 'report_identity';
+        $this->putJson($url, $invalid, $match)->assertUnprocessable()->assertJsonValidationErrors('settings.sections.0.id');
+        $this->getJson(str_replace('daily_site_report', 'invoice', $url))
+            ->assertUnprocessable()->assertJsonValidationErrors('document_type');
+        $this->deleteJson($url, [], $match)->assertOk()->assertJsonPath('data.revision', 0);
+        $this->assertDatabaseCount('company_document_settings', 0);
+
+        $this->putJson($url, $input, $match)->assertOk()->assertHeader('ETag', '"1"')
+            ->assertJsonPath('data.settings.branding.primary_color', '#AABBCC');
+        $this->getJson($url)->assertOk()->assertJsonPath('data.settings.branding.primary_color', '#AABBCC');
+        $this->putJson($url, $input, $match)->assertStatus(412);
+        $this->deleteJson($url, [], $match)->assertStatus(412);
+        $this->putJson($url, $input, ['If-Match' => '"1"'])->assertOk()->assertJsonPath('data.revision', 1);
+        $this->actingAs($other)->getJson($url)->assertOk()->assertJsonPath('data.revision', 0);
+
+        $this->actingAs($owner)->deleteJson($url, [], ['If-Match' => '"1"'])->assertOk()
+            ->assertHeader('ETag', '"2"')->assertJsonPath('data.settings', $defaults['defaults']);
+        $this->assertDatabaseCount('company_document_settings', 1);
+        $events = DB::table('activity_log')->whereIn('event', ['company.document_settings_saved', 'company.document_settings_reset'])
+            ->orderBy('id')->get();
+        $this->assertSame(['company.document_settings_saved', 'company.document_settings_reset'], $events->pluck('event')->all());
+        foreach ($events as $revision => $event) {
+            $this->assertSame($owner->id, (int) $event->causer_id);
+            $this->assertSame([
+                'company_id' => $company->id, 'document_type' => 'daily_site_report', 'template_id' => $input['template_id'],
+                'previous_revision' => $revision, 'new_revision' => $revision + 1, 'changed_keys' => ['branding.primary_color'],
+            ], json_decode($event->properties, true));
+        }
+
+        DB::unprepared("CREATE TEMP TRIGGER reject_settings_audit BEFORE INSERT ON activity_log
+            WHEN NEW.event = 'company.document_settings_saved'
+            BEGIN SELECT RAISE(ABORT, 'Synthetic audit failure'); END");
+        try {
+            $this->putJson($url, $input, ['If-Match' => '"2"'])->assertInternalServerError();
+            $this->getJson($url)->assertOk()->assertJsonPath('data.revision', 2)
+                ->assertJsonPath('data.settings', $defaults['defaults']);
+        } finally {
+            DB::unprepared('DROP TRIGGER reject_settings_audit');
+        }
+
+        $this->grantRole($owner, 'client');
+        $owner->unsetRelation('roles')->unsetRelation('permissions');
+        $this->getJson($url)->assertForbidden();
+        $this->putJson($url, $input)->assertForbidden();
+        $this->deleteJson($url)->assertForbidden();
+        $staff = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $this->actingAs($staff)->getJson($url)->assertForbidden();
+    }
+
     public function test_document_settings_migration_rolls_back_without_changing_existing_companies(): void
     {
         $company = Company::factory()->create();

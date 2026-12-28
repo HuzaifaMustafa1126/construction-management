@@ -581,9 +581,34 @@ The domain service requires an active same-company administrator with
 excluded. Save and reset are audited in the write transaction. The company
 foreign key follows the existing restrictive hard-delete pattern.
 
-Future rendering must first resolve authorized report information, then the
-supported template, then apply company presentation settings to authorized
-optional sections and enforce the existing PDF runtime limits. Presentation
-settings can only hide eligible content. Free-text headings, subtitles and
-footers are internal until a separate client branding policy is approved. The
-settings foundation does not yet participate in PDF rendering.
+The settings API uses the existing company tenant middleware and settings
+policy. The shared service normalizes the complete configuration and
+serializes writes using the tenant company lock and optimistic revision.
+Save and reset audit events commit with the settings transaction and record
+the company, actor, document type, template, previous and new revisions and
+changed keys. Reads and no-op writes create no settings audit events.
+See the [frontend API contract](../docs/S5_FRONTEND_API_CONTRACT.md#company-document-settings)
+for the routes, permission requirements, request example and response contract.
+
+The PDF pipeline authorizes the report recipient and builds the existing
+authorized projection before reading the report company's effective settings
+from the writer. Optional sections can remove fields or skip authorized photo
+selection. The default layout preserves the prior section positions. A custom
+layout renders mandatory identity, project and work summary first, then the
+visible optional sections in their configured order. Photo admission,
+publication, private storage and all export limits still apply. Client
+projection continues to exclude company contacts, internal attribution and
+review fields, workforce hours and man-hours, structured activities, materials,
+internal issues and delays, general notes, safety notes and visitor notes.
+Client heading, subtitle, footer and footer contact controls use server defaults
+in the worker manifest. Logo loading remains disabled.
+
+The effective presentation, selected section layout and revision travel with
+the digested worker manifest and participate in the final fingerprint check.
+A changed snapshot returns the existing 409 after workspace cleanup. A missing
+settings table is checked explicitly on the writer and preserves existing PDF
+output. Other database errors propagate. Apply migration
+`2026_12_29_090000_create_company_document_settings_table.php` before exposing
+settings management in a deployment. PDF availability and activation flags
+are unchanged by this integration. Visual customization implementation,
+preview and production qualification remain open.

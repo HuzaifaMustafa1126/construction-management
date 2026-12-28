@@ -15,6 +15,7 @@ class DailySiteReportPdfRenderer
         private readonly DailySiteReportPdfData $data,
         private readonly DailySiteReportPdfImageResolver $images,
         private readonly DailySiteReportPdfProcess $process,
+        private readonly CompanyDocumentSettingsService $settings,
     ) {}
 
     public function render(User $actor, int $projectId, int $reportId): array
@@ -40,7 +41,7 @@ class DailySiteReportPdfRenderer
             abort_unless(is_resource($lock) && SitePhotoDerivativeFiles::privatePath('daily-report-pdf/.renderer.lock') === $lockPath, 503, 'PDF renderer is unavailable.');
             abort_unless(flock($lock, LOCK_EX | LOCK_NB), 429, 'Another PDF export is in progress.', ['Retry-After' => '5']);
 
-            $manifest = json_encode(['data' => $snapshot['data'], 'images' => $snapshot['images'], 'limits' => $limits,
+            $manifest = json_encode(['data' => $snapshot['data'], 'images' => $snapshot['images'], 'presentation' => $snapshot['presentation'], 'limits' => $limits,
                 'local_root' => Storage::disk('local')->path('')], JSON_THROW_ON_ERROR);
             abort_if(strlen($manifest) > $limits['workspace_bytes'], 422, 'The report exceeds the PDF workspace limit.');
             DailySiteReportPdfWorkspace::writeNewFile($workspace->path.DIRECTORY_SEPARATOR.'input.json', $manifest);
@@ -94,10 +95,44 @@ class DailySiteReportPdfRenderer
             $current = User::query()->useWritePdo()->find($actor->id);
             abort_unless($current, 403, 'Account access is unavailable.');
             $report = $this->authorization->authorize($current, $projectId, $reportId);
-            $data = $this->data->build($current, $projectId, $reportId);
+            $data = $this->data->build($current, $projectId, $reportId, includePhotoIds: false);
+            $client = $current->hasRole('client');
+            $presentation = $this->settings->forAuthorizedReport((int) $report->company_id, $client);
 
-            return ['data' => $data, 'client' => $current->hasRole('client'), 'published' => $report->is_client_visible,
-                'images' => $this->images->snapshot($current, $projectId, $reportId, $data['photo_ids'] ?? null)];
+            $sections = array_column($presentation['settings']['sections'], 'visible', 'id');
+            $presentation['section_layout'] = array_keys($sections) === config('document_templates.daily_site_report.section_order')
+                && ! in_array(false, $sections, true)
+                ? DailySiteReportPdfData::DEFAULT_SECTION_LAYOUT
+                : ['work_summary', ...array_keys(array_filter($sections))];
+
+            foreach ([
+                'site_conditions' => ['weather_conditions', 'temperature'],
+                'reported_progress' => ['progress_percentage'],
+                'workforce' => ['total_workers_present', 'total_man_hours'],
+                'issues_and_delays' => ['issues', 'delays', 'delay_reason'],
+                'general_notes' => ['general_notes'],
+                'safety_notes' => ['safety_notes'],
+                'visitor_notes' => ['visitor_notes'],
+                'review_information' => ['creator_name', 'submitter_name', 'submitted_at', 'reviewer_name', 'reviewed_at', 'review_notes'],
+            ] as $section => $fields) {
+                if (! $sections[$section]) {
+                    $data['report'] = array_diff_key($data['report'], array_flip($fields));
+                }
+            }
+            foreach (['workforce' => 'workers', 'work_activities' => 'activities', 'materials' => 'materials'] as $section => $field) {
+                if (! $sections[$section]) {
+                    unset($data[$field]);
+                }
+            }
+
+            $images = [];
+            if ($sections['site_photographs'] && $current->can('photos.view')) {
+                $photoIds = $this->data->authorizedPhotos($current, $report)->pluck('id')->all();
+                $images = $this->images->snapshot($current, $projectId, $reportId, $photoIds);
+            }
+
+            return ['data' => $data, 'client' => $client, 'published' => $report->is_client_visible,
+                'presentation' => $presentation, 'images' => $images];
         });
     }
 

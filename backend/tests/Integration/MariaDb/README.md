@@ -4,7 +4,7 @@ The CLI suite replays report and photo HTTP requests through the Laravel kernel 
 
 ## Local execution
 
-Run from the backend checkout with PHP CLI, PDO MySQL, and process creation enabled. Use a running local XAMPP MariaDB instance on loopback port 3306. Use the existing `construction_management_s5_testing` schema with all 50 repository migrations already applied, including `2026_12_16_090000_create_site_photo_derivatives_table`, and InnoDB tables. The supplied test account must be able to create test fixtures and query InnoDB transaction and lock-wait metadata. Use an authorized local test login. Supply its password through the process environment if required.
+Run from the backend checkout with PHP CLI, PDO MySQL, and process creation enabled. Use a running local XAMPP MariaDB instance on loopback port 3306. Use the existing `construction_management_s5_testing` schema with all 51 repository migrations already applied, including `2026_12_29_090000_create_company_document_settings_table`, and InnoDB tables. The supplied test account must be able to create test fixtures and query InnoDB transaction and lock-wait metadata. Use an authorized local test login. Supply its password through the process environment if required.
 
 PowerShell example:
 

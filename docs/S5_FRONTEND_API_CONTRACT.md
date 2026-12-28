@@ -225,3 +225,91 @@ React source anchors are the [Daily Reports feature](../frontend/src/features/da
 3. Integrate the report workflow controls and history, with gated and opt-in publication. Exercise internal reviewer, administrator and client views.
 4. Integrate the cross-project photo gallery, protected variants and rejected-photo correction and resubmission. Verify original fallback and stale-request cleanup.
 5. Connect the dormant PDF control and binary error handling with the same auth transport. Leave the runtime flags off until deferred deployment acceptance is complete.
+
+## Company document settings
+
+Use `GET /api/v1/company/document-settings/daily_site_report` to load the
+editor. `PUT` replaces the complete presentation configuration, and
+`DELETE` restores defaults. Both writes use the same URL. Read access
+requires an active same-company administrator with `company.view`. Writes
+also require `company.update`. A client role excludes the account even when
+it also has the administrator role. Company ownership comes from the tenant
+context.
+
+Each success returns HTTP 200 with a private, no-store response and a quoted
+revision ETag. For example, a first GET returns `ETag: "0"` and a `data`
+object containing:
+
+- `document_type: "daily_site_report"`, `template_id: "daily_site_report_premium"`,
+  `schema_version: 1` and `revision: 0`.
+- `settings`, `defaults` and `options`. The first two are complete objects
+  with `branding`, `header`, `footer`, `formatting`, `photographs` and
+  `sections`. `options` lists server-supported enum choices by dotted path.
+- `optional_sections` and `mandatory_sections` with section IDs, plus
+  `using_defaults` and `stored_settings_valid`.
+
+An example response excerpt for the first GET is shown below. The full
+response also includes the configuration objects and section lists above.
+
+```json
+{
+  "data": {
+    "document_type": "daily_site_report",
+    "template_id": "daily_site_report_premium",
+    "schema_version": 1,
+    "revision": 0,
+    "using_defaults": true,
+    "stored_settings_valid": true
+  }
+}
+```
+
+A PUT body can be built directly from the GET response. For example:
+
+```js
+const { template_id, schema_version, settings, revision } = response.data;
+const headers = { "If-Match": `"${revision}"` };
+const body = {
+  template_id,
+  schema_version,
+  settings: {
+    ...settings,
+    photographs: { ...settings.photographs, columns: 1 },
+  },
+};
+```
+
+Send the complete body with PUT and an empty body with DELETE. Each write
+requires one strong quoted revision such as `If-Match: "0"`. Missing headers
+return 428. Malformed headers, weak tags, lists and wildcards return 400.
+A stale revision returns 412. Reload before retrying. Validation returns 422
+with Laravel's field-keyed `errors` (for example `settings.sections.0.id`).
+Unknown fields, unsupported document types, missing settings, unsupported enum
+values and repeated or unknown section IDs are rejected. Preserve nullable
+fields, booleans and integers from the response when submitting.
+
+Defaults include navy `#18344A`, accent `#C2410C`, white background, an A4
+portrait layout, DejaVu Sans, comfortable spacing, two photo columns and
+visible captions. Heading defaults to Daily Site Report, subtitle and footer
+text to null, logo and footer contacts to off, and numbering to page of total.
+The response is authoritative for the complete defaults and preset choices.
+Primary and accent colors accept six-digit hex values. Heading, subtitle and
+footer limits are 80, 120 and 160 characters respectively, with plain text
+only. Optional sections are an ordered list of unique `{ id, visible }`
+entries covering every optional ID. Report identity, project information and
+work summary are mandatory.
+
+A default read creates no row. Identical saves and resets of untouched
+defaults keep the current revision. An actual reset advances the revision and
+preserves the row. If the database lacks migration
+`2026_12_29_090000_create_company_document_settings_table.php`, settings
+management returns 503 and existing PDF downloads use the previous defaults.
+
+This phase renders section visibility and custom optional section ordering.
+The default section configuration keeps the prior PDF layout. Heading and
+footer customization, colors, report number and date formats, company
+information controls, typography and spacing presets, progress styling, photo
+columns and captions, and page numbering options are carried in the snapshot
+for S5.23.4. Current PDFs keep their existing styling. Client files use
+server-owned heading and footer text and their existing restricted projection.
+Logo support and the PDF preview endpoint are deferred.
