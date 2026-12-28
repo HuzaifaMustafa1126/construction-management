@@ -1,5 +1,7 @@
 # S5 Frontend API Contract
 
+See the [S5 final acceptance report](S5_FINAL_ACCEPTANCE_REPORT.md) for consolidated verification and the outstanding browser and deployment gates.
+
 This contract describes the accepted implementation at `c47db7dffa09d266f593c390ca483cc5d6a0189a`. See the [backend audit](S5_BACKEND_FINAL_AUDIT.md) for the S5.9.3 regression results and activation gates. [Routes](../backend/routes/api.php), [validators](../backend/app/Http/Requests/Api/V1), [resources](../backend/app/Http/Resources/Api/V1) and the [permission catalog](../backend/app/Support/Authorization/PermissionCatalog.php) govern behavior.
 
 ## Transport and errors

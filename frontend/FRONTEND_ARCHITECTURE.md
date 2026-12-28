@@ -1,5 +1,7 @@
 # Frontend Architecture
 
+See the [S5 final acceptance report](../docs/S5_FINAL_ACCEPTANCE_REPORT.md) for consolidated verification and the outstanding browser and deployment gates.
+
 ## Runtime
 
 React 18 and Vite provide the SPA shell. React Router owns public, guest, platform, authenticated, and permission-aware routes. TanStack Query owns server state, React Hook Form and Zod own forms, and Zustand stores browser-only theme preferences.

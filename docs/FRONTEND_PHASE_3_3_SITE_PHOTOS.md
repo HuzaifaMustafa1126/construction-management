@@ -1,5 +1,7 @@
 # Frontend Phase 3.3 — Site Photos
 
+See the [S5 final acceptance report](S5_FINAL_ACCEPTANCE_REPORT.md) for consolidated verification and the outstanding browser and deployment gates.
+
 Date: 2026-10-28
 
 ## Architecture and routes

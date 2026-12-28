@@ -1,5 +1,7 @@
 # S5 Backend Final Audit
 
+See the [S5 final acceptance report](S5_FINAL_ACCEPTANCE_REPORT.md) for consolidated verification and the outstanding browser and deployment gates.
+
 ## Baseline and evidence
 
 The audit started on clean `main` at `7bd155f5fde21460489d5643c7886630dfe7da26` (`Production PDF Renderer and Protected Download Endpoint`). Local `origin/main` was even with `main` at the start. The repository contains 50 migrations, matching the previously accepted applied testing baseline of 50. This source review did not reconnect to a database to recount applied migrations.
