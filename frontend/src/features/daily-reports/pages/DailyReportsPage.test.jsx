@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const state = vi.hoisted(() => ({ permissions: ["daily_reports.view"], user: { id: 2, company: { id: 1 }, roles: [{ name: "site_supervisor" }] }, projects: { data: { data: [{ id: 10, name: "Tower", code: "T-1" }] } }, reports: {}, mutateAsync: vi.fn() }));
@@ -27,6 +27,10 @@ import { clearReportRecovery, readReportRecovery, reportDraftScope, writeReportR
 
 afterEach(() => { cleanup(); clearReportRecovery(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks(); state.permissions = ["daily_reports.view"]; state.user = { id: 2, company: { id: 1 }, roles: [{ name: "site_supervisor" }] }; });
 const draw = (route = "/daily-reports?project=10") => render(<MemoryRouter initialEntries={[route]}><DailyReportsPage/></MemoryRouter>);
+function EditorDestination() {
+  const navigate = useNavigate();
+  return <><h1>Editor destination</h1><button type="button" onClick={() => navigate(-1)}>Return to directory</button></>;
+}
 describe("structured report form", () => {
   it("submits an unchanged draft once after confirmation without sending a PATCH", async () => {
     const report = { id: 18, status: "draft", project: { id: 10 }, title: "Foundation", report_date: "2026-10-28", work_completed: "Placed concrete", workers: [] };
@@ -299,8 +303,7 @@ describe("daily report workflow controls", () => {
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>);
-    await userEvent.click(screen.getByText("Actions", { selector: "summary" }));
-    await userEvent.click(screen.getByRole("link", { name: "View Foundation" }));
+    await userEvent.click(screen.getByRole("link", { name: "Foundation" }));
     await userEvent.click(await screen.findByRole("link", { name: action }));
     if (action === "Edit report") {
       fireEvent.change(await screen.findByLabelText(/Report title/), { target: { value: "Foundation corrected" } });
@@ -334,7 +337,8 @@ describe("daily report workflow controls", () => {
     expect(screen.queryByText("Current task")).toBeNull();
     expect(screen.getByText("Retired mix")).toBeTruthy();
     expect(screen.getByText("2.100")).toBeTruthy();
-    expect(screen.getByText("PDF export is currently unavailable.")).toBeTruthy();
+    expect(screen.queryByText("PDF export is currently unavailable.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download PDF" })).toBeNull();
     expect(pdf).not.toHaveBeenCalled();
   });
   it("loads history on demand and requests the next retained page from the server", async () => {
@@ -383,27 +387,56 @@ describe("daily report workflow controls", () => {
     page.unmount();
     expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:report");
   });
+  it("offers a PDF beside Back to an eligible client", () => {
+    openAs(["client"], { status: "approved", is_client_visible: true, pdf_download_available: true });
+    const back = screen.getByRole("link", { name: "Back" });
+    expect(back.nextElementSibling).toBe(screen.getByRole("button", { name: "Download PDF" }));
+  });
+  it("downloads from the directory without activating the row", async () => {
+    const downloadable = { ...report, status: "approved", pdf_download_available: true };
+    state.reports = { data: { data: [downloadable, { ...downloadable, id: 19, title: "Unavailable", pdf_download_available: false }] } };
+    const pdf = vi.spyOn(dailyReportsApi, "pdf").mockResolvedValue({ blob: new Blob(), filename: "Approved-report.pdf" });
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:directory-report"; }
+      static revokeObjectURL() {}
+    });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/daily-reports?project=10&page=2"]}>
+        <Routes>
+          <Route path="/daily-reports" element={<DailyReportsPage />} />
+          <Route path="/daily-reports/:id" element={<h1>Report details destination</h1>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>);
+    const button = screen.getByRole("button", { name: "Download PDF" });
+    expect(button.getAttribute("title")).toBe("Download PDF");
+    await userEvent.click(button);
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(pdf).toHaveBeenCalledExactlyOnceWith(10, 18, expect.any(AbortSignal));
+    expect(screen.queryByText("Report details destination")).toBeNull();
+  });
   it("requires feedback for changes and resets publication after switching decisions", async () => {
     const api = vi.spyOn(dailyReportsApi, "review").mockResolvedValue(report);
     openAs(["company_admin"]);
     await userEvent.click(screen.getByRole("button", { name: "Review" }));
     const modal = within(screen.getByRole("dialog"));
-    const publication = () => modal.getByRole("checkbox", { name: /Publish to assigned clients/ });
+    const publication = () => modal.getByRole("switch", { name: "Publish to clients" });
     expect(publication().checked).toBe(false);
     await userEvent.click(publication());
     expect(modal.getByRole("button", { name: "Approve & Publish" })).toBeTruthy();
     await userEvent.click(modal.getByRole("radio", { name: "Request changes" }));
-    expect(modal.queryByRole("checkbox")).toBeNull();
-    const notes = modal.getByLabelText(/Review notes/);
+    expect(modal.queryByRole("switch")).toBeNull();
+    const notes = modal.getByLabelText("Correction feedback");
     fireEvent.change(notes, { target: { value: "   " } });
-    await userEvent.click(modal.getByRole("button", { name: "Request changes" }));
+    await userEvent.click(modal.getByRole("button", { name: "Request Changes" }));
     expect(modal.getByText("Enter feedback explaining the changes needed.")).toBeTruthy();
     expect(api).not.toHaveBeenCalled();
     await userEvent.click(modal.getByRole("radio", { name: "Approve report" }));
     expect(publication().checked).toBe(false);
     await userEvent.click(modal.getByRole("radio", { name: "Request changes" }));
     fireEvent.change(notes, { target: { value: "  Clarify the cure time.  " } });
-    await userEvent.click(modal.getByRole("button", { name: "Request changes" }));
+    await userEvent.click(modal.getByRole("button", { name: "Request Changes" }));
     expect(api).toHaveBeenCalledExactlyOnceWith("10", "18", { action: "request_changes", review_notes: "Clarify the cure time." });
   });
   it.each([
@@ -415,10 +448,35 @@ describe("daily report workflow controls", () => {
     openAs(roles);
     await userEvent.click(screen.getByRole("button", { name: "Review" }));
     const modal = within(screen.getByRole("dialog"));
-    if (publish) await userEvent.click(modal.getByRole("checkbox"));
-    if (!roles.includes("company_admin")) expect(modal.queryByRole("checkbox")).toBeNull();
-    await userEvent.click(modal.getByRole("button", { name: publish ? "Approve & Publish" : "Approve report" }));
+    if (publish) await userEvent.click(modal.getByRole("switch"));
+    if (!roles.includes("company_admin")) expect(modal.queryByRole("switch")).toBeNull();
+    await userEvent.click(modal.getByRole("button", { name: publish ? "Approve & Publish" : "Approve Report" }));
     expect(api).toHaveBeenCalledExactlyOnceWith("10", "18", payload);
+  });
+  it("opens the existing review dialog from the table and defaults publication off on reopening", async () => {
+    state.user = { ...state.user, roles: ["company_admin"] };
+    state.permissions = ["daily_reports.view", "daily_reports.approve"];
+    state.reports = { data: { data: [report] } };
+    detail.query = { data: report };
+    render(<QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/daily-reports?project=10"]}>
+        <Routes>
+          <Route path="/daily-reports" element={<DailyReportsPage />} />
+          <Route path="/daily-reports/:id" element={<DailyReportDetailsPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Review Foundation" }));
+    const modal = within(await screen.findByRole("dialog", { name: "Review daily report" }));
+    expect(modal.getByText("Foundation")).toBeTruthy();
+    expect(modal.getByText("Tower")).toBeTruthy();
+    const publication = modal.getByRole("switch", { name: "Publish to clients" });
+    expect(publication.checked).toBe(false);
+    await userEvent.click(publication);
+    expect(publication.checked).toBe(true);
+    await userEvent.click(modal.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(within(screen.getByRole("dialog")).getByRole("switch").checked).toBe(false);
   });
   it.each([[false, "Publish to clients", "Publish"], [true, "Unpublish from clients", "Unpublish"]])(
     "confirms publication changes separately from approval", async (visible, label, confirm) => {
@@ -462,7 +520,7 @@ describe("daily reports list", () => {
       status: "approved", creator: { name: "Internal author" },
     }] } };
     draw();
-    expect(screen.getByRole("link", { name: "View Published report" }).getAttribute("href"))
+    expect(screen.getByRole("link", { name: "Published report" }).getAttribute("href"))
       .toBe("/daily-reports/9?project=10");
     expect(screen.queryByText("New Report")).toBeNull();
     expect(screen.queryByText("Created by")).toBeNull();
@@ -470,7 +528,32 @@ describe("daily reports list", () => {
     expect(screen.queryByText("Actions", { selector: "summary" })).toBeNull();
   });
   it("renders project-scoped server data and hides mutation controls", () => { state.reports = { data: { data: [{ id: 8, report_date: "2026-10-28", project: { id: 10, name: "Tower" }, title: "Foundation", creator: { id: 2, name: "Supervisor" }, total_workers_present: 12, work_completed: "Rebar installed", status: "draft" }], meta: { current_page: 1, last_page: 1, total: 1 } }, refetch: vi.fn() }; draw(); expect(screen.getByText("Foundation")).toBeTruthy(); expect(screen.queryByText("New Report")).toBeNull(); expect(screen.queryByLabelText("Delete Foundation")).toBeNull(); });
-  it("shows create/edit/delete only under effective permission and policy hints", async () => { state.permissions = ["daily_reports.view", "daily_reports.create", "site_reports.update", "site_reports.delete"]; state.user = { ...state.user, roles: [{ name: "company_admin" }] }; state.reports = { data: { data: [{ id: 9, report_date: "2026-10-28", project: { id: 10, name: "Tower" }, title: "Admin report", creator: { id: 3, name: "Other" }, total_workers_present: 0, work_completed: "Done", status: "draft" }], meta: { current_page: 1, last_page: 1, total: 1 } }, refetch: vi.fn() }; draw(); expect(screen.getByText("New Report")).toBeTruthy(); await userEvent.click(screen.getByText("Actions", { selector: "summary" })); expect(screen.getByLabelText("Edit Admin report")).toBeTruthy(); expect(screen.getByLabelText("Delete Admin report")).toBeTruthy(); });
+  it("opens the report from a row click while keeping edit and deletion independent", async () => {
+    state.permissions = ["daily_reports.view", "daily_reports.create", "site_reports.update", "site_reports.delete"];
+    state.user = { ...state.user, roles: ["company_admin"] };
+    const report = { id: 9, report_date: "2026-10-28", project: { id: 10, name: "Tower" }, title: "Admin report", creator: { id: 3 }, status: "draft" };
+    state.reports = { data: { data: [report] } };
+    render(<MemoryRouter initialEntries={["/daily-reports?project=10&search=Admin"]}>
+      <Routes>
+        <Route path="/daily-reports" element={<DailyReportsPage />} />
+        <Route path="/daily-reports/:id" element={<h1>Report details destination</h1>} />
+        <Route path="/daily-reports/:id/edit" element={<EditorDestination />} />
+      </Routes>
+    </MemoryRouter>);
+    expect(screen.getByText("New Report")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Admin report" }).getAttribute("href")).toBe("/daily-reports/9?project=10");
+    expect(screen.queryByRole("button", { name: "Review Admin report" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Edit Admin report" }));
+    expect(await screen.findByText("Editor destination")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Return to directory" }));
+    await screen.findByRole("heading", { name: "Daily Site Reports" });
+    await userEvent.click(screen.getByRole("button", { name: "Delete Admin report" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Delete daily report" }));
+    expect(screen.queryByText("Report details destination")).toBeNull();
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByRole("cell", { name: "Tower" }));
+    expect(await screen.findByText("Report details destination")).toBeTruthy();
+  });
   it("renders empty and API error states", () => { state.reports = { data: { data: [], meta: { current_page: 1, last_page: 1, total: 0 } }, error: { kind: "server", message: "Unavailable" }, refetch: vi.fn() }; draw(); expect(screen.getByText("Unavailable")).toBeTruthy(); });
   it("supports project, status, date, and server search controls", async () => { state.reports = { data: { data: [], meta: { current_page: 1, last_page: 1, total: 0 } }, refetch: vi.fn() }; draw(); await userEvent.type(screen.getByLabelText("Search title"), "concrete"); await userEvent.selectOptions(screen.getByLabelText("Status"), "submitted"); await userEvent.click(screen.getByRole("button", { name: "Search" })); expect(screen.getByDisplayValue("concrete")).toBeTruthy(); expect(screen.getByDisplayValue("Submitted")).toBeTruthy(); });
 });

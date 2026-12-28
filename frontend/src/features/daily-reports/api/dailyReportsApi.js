@@ -19,7 +19,7 @@ export const dailyReportsApi = {
     const response = await api.get(`${base(projectId)}/${reportId}/pdf`, {
       responseType: "blob", timeout: 40000, signal,
     });
-    if (response.data?.type !== "application/pdf") {
+    if (response.data?.type !== "application/pdf" || await response.data.slice(0, 5).text() !== "%PDF-") {
       throw { status: response.status, kind: "server", fieldErrors: {}, message: "The server did not return a PDF." };
     }
     const disposition = response.headers["content-disposition"] || "";

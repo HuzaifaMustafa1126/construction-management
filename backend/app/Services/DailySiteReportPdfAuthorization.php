@@ -13,6 +13,18 @@ class DailySiteReportPdfAuthorization
 {
     public function __construct(private readonly TenantContext $tenant) {}
 
+    /** Report resources are built only after the request's project and tenant scope has been applied. */
+    public static function availableForScopedReport(?User $actor, DailySiteReport $report): bool
+    {
+        return $report->status === 'approved'
+            && DailySiteReportPdfProcess::available()
+            && $actor?->isActive()
+            && (int) $actor->company_id === (int) $report->company_id
+            && (int) getPermissionsTeamId() === (int) $report->company_id
+            && $actor->can('daily_reports.view')
+            && (! $actor->hasRole('client') || $report->is_client_visible);
+    }
+
     public function authorize(?User $actor, int $projectId, int $reportId): DailySiteReport
     {
         abort_if($actor === null, 401, 'Unauthenticated.');

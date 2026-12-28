@@ -29,7 +29,7 @@ class DailySiteReportCollectionController extends Controller
         $query = DailySiteReport::query()->forCompany($companyId)
             ->whereHas('project', fn (Builder $projects) => SiteReportingProjectAccess::scope($projects, $user, $companyId))
             ->with(['project:id,name,code', 'creator:id,name'])
-            ->select(['id', 'company_id', 'project_id', 'created_by', 'title', 'report_date', 'work_completed', 'work_in_progress', 'total_workers_present', 'status']);
+            ->select(['id', 'company_id', 'project_id', 'created_by', 'title', 'report_date', 'work_completed', 'work_in_progress', 'total_workers_present', 'status', 'is_client_visible']);
 
         // Match the existing project-nested collection's client visibility rules.
         if ($user->hasRole('client')) {

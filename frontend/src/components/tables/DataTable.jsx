@@ -18,6 +18,7 @@ export function DataTable({
   sortable = true,
   paginated = true,
   actions,
+  getRowProps,
 }) {
   const [filter, setFilter] = useState("");
   const tableColumns = useMemo(
@@ -79,7 +80,7 @@ export function DataTable({
           <tbody>
             {!loading &&
               table.getRowModel().rows.map((row) => (
-                <tr key={row.id}>
+                <tr key={row.id} {...getRowProps?.(row.original)}>
                   {row.getVisibleCells().map((cell) => (
                     <td key={cell.id}>
                       {flexRender(

@@ -32,3 +32,134 @@
   max-width: 9rem;
   accent-color: var(--color-primary);
 }
+.daily-report-review-heading,
+.daily-report-publication-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.daily-report-review-heading > svg,
+.daily-report-publication-copy > svg,
+.daily-report-review-option > svg {
+  flex: none;
+}
+
+.daily-report-review-heading > svg {
+  color: var(--color-accent-text);
+}
+
+.daily-report-review-body {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.daily-report-review-context {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.daily-report-review-context > span,
+.daily-report-publication-copy small {
+  color: var(--color-text-muted);
+  font-size: var(--text-helper);
+}
+
+.daily-report-review-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.daily-report-review-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.daily-report-review-option[data-decision="approve"] {
+  --review-accent: var(--color-success);
+  --review-background: var(--color-success-bg);
+}
+
+.daily-report-review-option[data-decision="changes"] {
+  --review-accent: var(--color-warning);
+  --review-background: var(--color-warning-bg);
+}
+
+.daily-report-review-option > svg {
+  color: var(--review-accent);
+}
+
+.daily-report-review-option input {
+  margin-inline-start: auto;
+  accent-color: var(--review-accent);
+}
+
+.daily-report-review-option:has(input:checked) {
+  border-color: var(--review-accent);
+  background: color-mix(in srgb, var(--review-background) 65%, var(--color-surface));
+}
+
+.daily-report-review-option:has(input:focus-visible),
+.daily-report-review-modal .switch-control:has(input:focus-visible) {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.daily-report-review-modal .switch-control {
+  justify-content: space-between;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.daily-report-review-modal .switch-control input {
+  appearance: none;
+  order: 1;
+  display: grid;
+  align-items: center;
+  flex: none;
+  width: 2.5rem;
+  height: 1.4rem;
+  margin: 0;
+  padding: 0.15rem;
+  border: 1px solid var(--color-text-muted);
+  border-radius: 1rem;
+  background: var(--color-surface-muted);
+}
+
+.daily-report-review-modal .switch-control input::before {
+  content: "";
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+
+.daily-report-review-modal .switch-control input:checked {
+  justify-items: end;
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+}
+
+.daily-report-review-modal .switch-control input:checked::before {
+  background: var(--color-surface);
+}
+
+.daily-report-publication-copy small {
+  display: block;
+}

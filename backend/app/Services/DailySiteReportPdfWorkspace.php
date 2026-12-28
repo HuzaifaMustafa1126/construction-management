@@ -38,6 +38,17 @@ final class DailySiteReportPdfWorkspace
         $this->removeDirectory($this->path);
     }
 
+    public static function writeNewFile(string $path, string $contents): void
+    {
+        $file = @fopen($path, 'xb');
+        abort_unless(is_resource($file), 503, 'PDF workspace is unavailable.');
+        try {
+            abort_unless(fwrite($file, $contents) === strlen($contents) && fflush($file), 503, 'PDF workspace is unavailable.');
+        } finally {
+            fclose($file);
+        }
+    }
+
     /** Measure attempt-owned files without traversing a link or junction. */
     public static function bytes(string $directory): int
     {

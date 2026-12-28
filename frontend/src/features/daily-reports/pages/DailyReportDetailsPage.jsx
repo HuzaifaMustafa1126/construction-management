@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
-import { AppButton, AppModal, ConfirmDialog, PageHeader, SectionCard } from "../../../components/ui/AppUI";
-import { AppAlert, AppTextarea } from "../../../components/ui/Controls";
+import { AppButton, AppIcon, AppModal, ConfirmDialog, PageHeader, SectionCard } from "../../../components/ui/AppUI";
+import { AppAlert, AppSwitch, AppTextarea } from "../../../components/ui/Controls";
 import { apiMessage } from "../../../api/endpoints";
 import { useAuth } from "../../auth/context/AuthContext";
 import { dailyReportsApi } from "../api/dailyReportsApi";
@@ -28,7 +28,7 @@ export default function DailyReportDetailsPage() {
   const query = useDailyReportDetails(projectId, id);
   const mutate = useDailyReportMutation(({ action, payload }) => action(payload), { projectId, reportId: id });
   const photos = useReportPhotos(projectId, id, !!query.data && !query.error && can("photos.view"));
-  const [dialog, setDialog] = useState(null);
+  const [dialog, setDialog] = useState(() => state?.openReview === true ? { kind: "review", record: `${projectId}:${id}` } : null);
   const [reviewAction, setReviewAction] = useState("approve");
   const [publishToClients, setPublishToClients] = useState(false);
   const [notes, setNotes] = useState("");
@@ -40,10 +40,10 @@ export default function DailyReportDetailsPage() {
   const dialogAvailable = !!dialog && dialog.record === `${projectId}:${id}` && actions[dialog.kind] && !query.error;
 
   useEffect(() => {
-    if (!dialog || dialogAvailable || request.current) return;
+    if (!dialog || dialogAvailable || query.isLoading || request.current) return;
     setDialog(null);
     toast.info("The report changed. This action is no longer available.");
-  }, [dialog, dialogAvailable]);
+  }, [dialog, dialogAvailable, query.isLoading]);
   useEffect(() => {
     if (!actions.publishOnApproval) setPublishToClients(false);
   }, [actions.publishOnApproval]);
@@ -85,6 +85,11 @@ export default function DailyReportDetailsPage() {
 
   const wantsChanges = reviewAction === "request_changes";
   const combined = !wantsChanges && actions.publishOnApproval && publishToClients;
+  function chooseReviewAction(action) {
+    setReviewAction(action);
+    setPublishToClients(false);
+    setNotesError("");
+  }
   function review() {
     if (wantsChanges && !notes.trim()) {
       setNotesError("Enter feedback explaining the changes needed.");
@@ -110,12 +115,12 @@ export default function DailyReportDetailsPage() {
   if (query.error || !r) return <AppAlert tone="danger">{apiMessage(query.error, query.error?.status === 404 ? "Report not found or unavailable." : "Daily report could not be loaded.")}</AppAlert>;
   return <div className="phase2-page daily-report-details"><PageHeader title={r.title} description={`${r.project?.name || "Project"} · ${formatReportDate(r.report_date)}`} action={<div className="button-group">
     <Link className="app-button secondary" to={listPath}>Back</Link>
+    {r.pdf_download_available === true &&
+      <ReportPdfDownload key={`${projectId}:${id}`} projectId={projectId} reportId={id} available />}
     {actions.edit && <Link className="app-button secondary" to={editPath} state={editorState}>Edit report</Link>}
     {(actions.submit || actions.resubmit) && <Link className="app-button primary" to={editPath} state={{ ...editorState, submitForReview: true }}>{actions.resubmit ? "Resubmit for review" : "Submit for review"}</Link>}
     {actions.review && <AppButton onClick={() => openDialog("review")}>Review</AppButton>}
     {actions.remove && <AppButton variant="danger" onClick={() => openDialog("remove")}>Delete</AppButton>}
-    {can("daily_reports.view") && r.status === "approved" && (!client || r.is_client_visible === true) &&
-      <ReportPdfDownload key={`${projectId}:${id}`} projectId={projectId} reportId={id} />}
   </div>}/>
     {!client && <div className="project-stats"><section className="stat-card"><small>Status</small><strong><ReportStatusBadge status={r.status}/></strong></section>{typeof r.is_client_visible === "boolean" && <section className="stat-card"><small>Client visibility</small><strong>{r.is_client_visible ? "Visible" : "Internal"}</strong></section>}</div>}
     {!client && r.status === "changes_required" && r.review_notes && <AppAlert tone="warning"><strong>Changes requested</strong><p>{r.review_notes}</p></AppAlert>}
@@ -136,18 +141,40 @@ export default function DailyReportDetailsPage() {
       message={publishing ? "Assigned clients will be able to view this approved report." : "Assigned clients will lose access to this report. The report stays approved."}
       busy={mutate.isPending} confirmVariant="primary" onClose={closeDialog}
       onConfirm={() => run((visible) => dailyReportsApi.visibility(projectId, id, visible), publishing ? "Report published to assigned clients." : "Report unpublished.", publishing)} />
-    <AppModal open={dialogAvailable && dialog?.kind === "review"} title="Review daily report" onClose={closeDialog}>
-      <div className="review-actions">
-        <div role="group" aria-label="Review decision">
-          <label className="check-control"><input type="radio" name="review" disabled={mutate.isPending} checked={!wantsChanges} onChange={() => { setReviewAction("approve"); setPublishToClients(false); setNotesError(""); }}/><span>Approve report</span></label>
-          <label className="check-control"><input type="radio" name="review" disabled={mutate.isPending} checked={wantsChanges} onChange={() => { setReviewAction("request_changes"); setPublishToClients(false); setNotesError(""); }}/><span>Request changes</span></label>
-        </div>
-        {!wantsChanges && actions.publishOnApproval && <label className="check-control"><input type="checkbox" checked={publishToClients} disabled={mutate.isPending} onChange={(event) => setPublishToClients(event.target.checked)}/><span>Publish to assigned clients after approval</span></label>}
-        <AppTextarea label="Review notes" value={notes} onChange={(event) => { setNotes(event.target.value); setNotesError(""); }} rows="4"
+    <AppModal open={dialogAvailable && dialog?.kind === "review"} className="daily-report-review-modal"
+      title={<span className="daily-report-review-heading"><AppIcon name="review" />Review daily report</span>} onClose={closeDialog}>
+      <div className="daily-report-review-body">
+        <p className="daily-report-review-context"><strong>{r.title}</strong>{r.project?.name && <span>{r.project.name}</span>}</p>
+        <fieldset className="daily-report-review-options" disabled={mutate.isPending}>
+          <legend className="sr-only">Review decision</legend>
+          <label className="daily-report-review-option" data-decision="approve">
+            <AppIcon name="check" />
+            <span>Approve report</span>
+            <input type="radio" name="review" checked={!wantsChanges} onChange={() => chooseReviewAction("approve")} />
+          </label>
+          <label className="daily-report-review-option" data-decision="changes">
+            <AppIcon name="edit" />
+            <span>Request changes</span>
+            <input type="radio" name="review" checked={wantsChanges} onChange={() => chooseReviewAction("request_changes")} />
+          </label>
+        </fieldset>
+        {!wantsChanges && actions.publishOnApproval && <AppSwitch
+          checked={publishToClients} disabled={mutate.isPending}
+          onChange={(event) => setPublishToClients(event.target.checked)}
+          aria-label="Publish to clients" aria-describedby="daily-report-publication-description"
+          label={<span className="daily-report-publication-copy">
+            <AppIcon name="view" />
+            <span><strong>Publish to clients</strong><small id="daily-report-publication-description">Assigned clients can view the report after approval.</small></span>
+          </span>}
+        />}
+        <AppTextarea label={wantsChanges ? "Correction feedback" : "Review notes (optional)"} value={notes} onChange={(event) => { setNotes(event.target.value); setNotesError(""); }} rows="3"
           required={wantsChanges} maxLength={REPORT_REVIEW_NOTES_MAX} error={notesError} disabled={mutate.isPending}/>
         <div className="modal-actions">
           <AppButton variant="secondary" disabled={mutate.isPending} onClick={closeDialog}>Cancel</AppButton>
-          <AppButton busy={mutate.isPending} onClick={review}>{wantsChanges ? "Request changes" : combined ? "Approve & Publish" : "Approve report"}</AppButton>
+          <AppButton busy={mutate.isPending} onClick={review}>
+            <AppIcon name={wantsChanges ? "edit" : combined ? "view" : "check"} />
+            {wantsChanges ? "Request Changes" : combined ? "Approve & Publish" : "Approve Report"}
+          </AppButton>
         </div>
       </div>
     </AppModal>

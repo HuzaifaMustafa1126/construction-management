@@ -87,7 +87,9 @@ Report details show values from the authorized response, including server workfo
 
 Internal users can open report history on demand. The timeline preserves server order and pagination and shows retained event labels, dates, actors, transitions and feedback. The main report stays available if history fails.
 
-Approved reports can display that PDF export is currently unavailable. Neither the report response nor the authenticated frontend configuration provides a reliable runtime availability signal. The download component can accept verified availability when a deployment supplies it. It uses the existing binary adapter, filename fallback and temporary object URL cleanup. The frontend does not probe the PDF endpoint, and both backend activation defaults remain disabled pending S5.8.6.
+Approved report details and directory rows show the PDF control when the scoped report resource returns `pdf_download_available: true`. The Boolean combines PDF activation, runtime verification, and eligibility in the authorized report response. The protected download endpoint checks access again at export time. The binary adapter checks the media type and PDF signature, uses the server filename with a local fallback, and releases temporary object URLs. The download control performs no availability probe.
+
+S5.22 fixes the reviewed workspace input and output issues with exclusive file creation, input digest verification by the worker, and PDF digest verification against the result returned over the child process pipe. Production qualification still requires the outstanding runtime, host filesystem, concurrency, recovery and typography checks. The activation defaults remain off.
 # S5.19 client and dashboard integration
 
 Assigned clients use the same directory, project previews and detail route. The client role takes precedence on mixed-role accounts. Client views use publishable report data and authorized associated photos, with internal attribution, workflow controls, hours, structured detail and history excluded.

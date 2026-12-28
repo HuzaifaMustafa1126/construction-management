@@ -1,11 +1,12 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useRef } from "react";
 import { toast } from "react-toastify";
-import { AppButton } from "../../../components/ui/AppUI";
+import { AppButton, AppIcon } from "../../../components/ui/AppUI";
+import { IconButton } from "../../../components/ui/Controls";
 import { apiMessage } from "../../../api/endpoints";
 import { useDailyReportPdf } from "../hooks/useDailyReports";
 
-export default function ReportPdfDownload({ projectId, reportId, available = false }) {
+export default function ReportPdfDownload({ projectId, reportId, available = false, compact = false }) {
   const pdf = useDailyReportPdf(projectId, reportId);
   const request = useRef(null);
   const download = useRef(null);
@@ -16,7 +17,7 @@ export default function ReportPdfDownload({ projectId, reportId, available = fal
       URL.revokeObjectURL(download.current.url);
       download.current = null;
     }
-  }, [available]);
+  }, [available, projectId, reportId]);
 
   async function savePdf() {
     if (!available || request.current) return;
@@ -46,7 +47,10 @@ export default function ReportPdfDownload({ projectId, reportId, available = fal
     }
   }
 
-  return available
-    ? <AppButton variant="secondary" busy={pdf.isPending} onClick={savePdf}>Download PDF</AppButton>
-    : <small className="muted-copy">PDF export is currently unavailable.</small>;
+  if (!available) return null;
+  if (compact) return <IconButton type="button" icon="download" label="Download PDF"
+    disabled={pdf.isPending} aria-busy={pdf.isPending} onClick={savePdf} />;
+  return <AppButton type="button" variant="secondary" busy={pdf.isPending} onClick={savePdf}>
+    <AppIcon name="download" />Download PDF
+  </AppButton>;
 }

@@ -45,9 +45,26 @@
   min-width: 12rem;
   max-width: 24rem;
 }
-.daily-reports-list .app-dropdown > div {
-  position: static;
-  min-width: 8rem;
+.daily-report-title a {
+  color: inherit;
+  font-weight: 600;
+}
+.daily-report-clickable-row {
+  cursor: pointer;
+}
+.daily-report-clickable-row:hover > td,
+.daily-report-clickable-row:focus-within > td {
+  background: var(--color-option-selected);
+}
+.daily-report-title a:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+.daily-report-actions {
+  flex-wrap: nowrap;
+}
+.daily-report-actions .daily-report-action-delete {
+  color: var(--color-danger);
 }
 .daily-report-filter-actions {
   flex-wrap: wrap;

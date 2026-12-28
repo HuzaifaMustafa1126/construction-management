@@ -23,7 +23,7 @@ class DailySiteReportPdfRenderer
         $limits = config('daily_site_report_pdf.limits');
         $deadline = $started + (int) ($limits['deadline_seconds'] * 1e9);
         $snapshot = $this->snapshot($actor, $projectId, $reportId);
-        abort_unless(config('daily_site_report_pdf.enabled') && config('daily_site_report_pdf.runtime_verified'), 503, 'PDF export is unavailable.');
+        abort_unless(DailySiteReportPdfProcess::available(), 503, 'PDF export is unavailable.');
         $text = $this->textBytes($snapshot['data']);
         foreach ($snapshot['images'] as $entry) {
             $text += $this->textBytes([$entry['photo']['caption'], $entry['photo']['photo_date']]);
@@ -43,11 +43,12 @@ class DailySiteReportPdfRenderer
             $manifest = json_encode(['data' => $snapshot['data'], 'images' => $snapshot['images'], 'limits' => $limits,
                 'local_root' => Storage::disk('local')->path('')], JSON_THROW_ON_ERROR);
             abort_if(strlen($manifest) > $limits['workspace_bytes'], 422, 'The report exceeds the PDF workspace limit.');
-            abort_unless(@file_put_contents($workspace->path.DIRECTORY_SEPARATOR.'input.json', $manifest) === strlen($manifest), 503, 'PDF workspace is unavailable.');
+            DailySiteReportPdfWorkspace::writeNewFile($workspace->path.DIRECTORY_SEPARATOR.'input.json', $manifest);
+            $manifestDigest = hash('sha256', $manifest);
             unset($manifest);
             $dataMs = (hrtime(true) - $started) / 1e6;
             abort_if(hrtime(true) >= $deadline, 503, 'PDF rendering deadline exceeded.');
-            $metrics = $this->process->run($workspace->path, $deadline);
+            $metrics = $this->process->run($workspace->path, $deadline, $manifestDigest);
             abort_if(DailySiteReportPdfWorkspace::bytes($workspace->path) > $limits['workspace_bytes'], 422, 'The report exceeds the PDF workspace limit.');
             $path = $workspace->path.DIRECTORY_SEPARATOR.'report.pdf';
             abort_unless(realpath($path) === $path && is_file($path), 503, 'PDF output is unavailable.');
@@ -55,7 +56,8 @@ class DailySiteReportPdfRenderer
             abort_unless(is_int($size) && $size > 0, 503, 'PDF output is unavailable.');
             abort_if($size > $limits['pdf_bytes'] || memory_get_usage(true) + $size > $limits['memory_bytes'], 422, 'The report exceeds the PDF output limit.');
             $bytes = @file_get_contents($path, length: $limits['pdf_bytes'] + 1);
-            abort_unless(is_string($bytes) && strlen($bytes) === $size && str_starts_with($bytes, '%PDF-')
+            abort_unless(is_string($bytes) && strlen($bytes) === $size
+                && hash_equals($metrics['pdf_digest'] ?? '', hash('sha256', $bytes)) && str_starts_with($bytes, '%PDF-')
                 && preg_match('/startxref\s+(\d+)\s+%%EOF\s*\z/', $bytes, $xref)
                 && substr($bytes, (int) $xref[1], 4) === 'xref' && str_contains($bytes, '/Type /Catalog'), 503, 'PDF output is invalid.');
 

@@ -1,9 +1,9 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { DataTable } from "../../../components/tables/DataTable";
 import { AppButton, AppIcon, ConfirmDialog, PageHeader, SectionCard } from "../../../components/ui/AppUI";
-import { AppAlert, AppDropdown } from "../../../components/ui/Controls";
+import { AppAlert, IconButton } from "../../../components/ui/Controls";
 import { useCallback } from "react";
 import { hasRole } from "../../auth/permissions";
 import { reportActions } from "../utils/reportWorkflow";
@@ -12,6 +12,7 @@ import { useAuth } from "../../auth/context/AuthContext";
 import { dailyReportsApi } from "../api/dailyReportsApi";
 import DailyReportFilters from "../components/DailyReportFilters";
 import ReportStatusBadge from "../components/ReportStatusBadge";
+import ReportPdfDownload from "../components/ReportPdfDownload";
 import { useDailyReportMutation, useDailyReportCollection } from "../hooks/useDailyReports";
 import { formatReportDate } from "../utils/reportFormatters";
 import { buildReportListSearch, currentReportMonth, readReportListFilters, reportRangeError } from "../utils/reportListFilters";
@@ -19,6 +20,7 @@ import "./dailyReportsList.css";
 
 export default function DailyReportsPage() {
   const { can, user } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [filters, setFilters] = useState(() => readReportListFilters(searchParams));
   const [draft, setDraft] = useState(filters.search);
@@ -76,33 +78,51 @@ export default function DailyReportsPage() {
   const denied = !allowed || query.error?.status === 403;
   const pageUnavailable = query.isSuccess && !query.isPlaceholderData && meta?.current_page > meta?.last_page;
   const selectedProject = rows.find((row) => String(row.project?.id) === filters.project_id)?.project;
+  const reportSearch = buildReportListSearch({ ...filters, status }).toString();
+  const routesFor = useCallback((report) => {
+    if (query.isPlaceholderData || !report.project?.id) return null;
+    const base = `/daily-reports/${report.id}`;
+    const project = `?project=${encodeURIComponent(report.project.id)}`;
+    return { detail: base + project, edit: `${base}/edit${project}`, state: { reportSearch } };
+  }, [query.isPlaceholderData, reportSearch]);
   const columns = useMemo(() => [
-    { id: "report", header: "Report", cell: ({ row }) => <div className="daily-report-title"><strong>{row.original.title}</strong>{row.original.summary && <small className="daily-report-summary">{row.original.summary}</small>}</div> },
+    { id: "report", header: "Report", cell: ({ row }) => {
+      const report = row.original;
+      const routes = routesFor(report);
+      return <div className="daily-report-title">
+        {routes ? <Link to={routes.detail} state={routes.state}>{report.title}</Link> : <strong>{report.title}</strong>}
+        {report.summary && <small className="daily-report-summary">{report.summary}</small>}
+      </div>;
+    } },
     { id: "project", header: "Project", cell: ({ row }) => row.original.project?.name || "Unavailable" },
     { accessorKey: "report_date", header: "Report date", cell: ({ getValue }) => formatReportDate(getValue()) },
     { accessorKey: "total_workers_present", header: "Workers", cell: ({ getValue }) => getValue() ?? "Unavailable" },
     ...(!isClient ? [{ accessorKey: "status", header: "Status", cell: ({ getValue }) => getValue() && <ReportStatusBadge status={getValue()} /> }] : []),
     ...(!isClient ? [{ id: "author", header: "Created by", cell: ({ row }) => row.original.creator?.name || "Unavailable" }] : []),
-  ], [isClient]);
+  ], [isClient, routesFor]);
   const actions = (report) => {
-    if (query.isPlaceholderData || !report.project?.id) return null;
-    const project = `?project=${encodeURIComponent(report.project.id)}`;
-    const detail = `/daily-reports/${report.id}`;
-    const state = { reportSearch: buildReportListSearch({ ...filters, status }).toString() };
+    const routes = routesFor(report);
+    if (!routes) return null;
     const permissions = reportActions({ user, can, report, hasProjectAccess: true });
-    if (!permissions.edit && !permissions.remove) {
-      return <Link className="text-action" to={detail + project} state={state} aria-label={`View ${report.title}`}>View details</Link>;
-    }
-    return <AppDropdown label={<>Actions<span className="sr-only"> for {report.title}</span></>}>
-      <Link to={detail + project} state={state} aria-label={`View ${report.title}`}>View details</Link>
-      {permissions.edit && <Link to={`${detail}/edit${project}`} state={state} aria-label={`Edit ${report.title}`}>Edit report</Link>}
-      {permissions.remove && <button type="button" aria-label={`Delete ${report.title}`} onClick={(event) => {
-        const dropdown = event.currentTarget.closest("details");
-        dropdown.open = false;
-        dropdown.querySelector("summary").focus();
-        setDeleting(report);
-      }}>Delete report</button>}
-    </AppDropdown>;
+    return <div className="table-actions daily-report-actions">
+      <IconButton type="button" icon="view" label={`View ${report.title}`} onClick={() => navigate(routes.detail, { state: routes.state })} />
+      {report.pdf_download_available === true &&
+        <ReportPdfDownload key={`${report.project.id}:${report.id}`} projectId={report.project.id} reportId={report.id} available compact />}
+      {permissions.edit && <IconButton type="button" icon="edit" label={`Edit ${report.title}`} onClick={() => navigate(routes.edit, { state: routes.state })} />}
+      {permissions.review && <IconButton type="button" icon="review" label={`Review ${report.title}`} onClick={() => navigate(routes.detail, { state: { ...routes.state, openReview: true } })} />}
+      {permissions.remove && <IconButton type="button" className="icon-button daily-report-action-delete" icon="delete" label={`Delete ${report.title}`} onClick={() => setDeleting(report)} />}
+    </div>;
+  };
+  const getRowProps = (report) => {
+    const routes = routesFor(report);
+    if (!routes) return undefined;
+    return {
+      className: "daily-report-clickable-row",
+      onClick: (event) => {
+        if (event.defaultPrevented || event.target.closest("a, button, input, select, textarea, label, [role='button']")) return;
+        navigate(routes.detail, { state: routes.state });
+      },
+    };
   };
   const confirmDelete = async () => {
     try {
@@ -119,7 +139,7 @@ export default function DailyReportsPage() {
       <DailyReportFilters filters={filters} isClient={isClient} selectedProject={selectedProject} draft={draft} onDraft={setDraft} onChange={change} dateError={dateError} onClear={clearFilters} hasFilters={filtered || draft !== "" || filters.page > 1} onSearch={(event) => { event.preventDefault(); if (!dateError && search !== filters.search) commit({ ...filters, search, page: 1 }); }} />
       {dateError ? <AppAlert tone="warning">{dateError}</AppAlert> : denied ? <AppAlert tone="info">You do not have permission to view these reports.</AppAlert> : query.isError ? <AppAlert tone="danger">{apiMessage(query.error, "Daily reports could not be loaded.")} <AppButton variant="secondary" onClick={() => query.refetch()} disabled={query.isFetching}>Retry</AppButton></AppAlert> : <>
         <div className="daily-reports-scroll" role="region" aria-label="Daily site reports table" aria-busy={!!query.isFetching} tabIndex={0}>
-          <DataTable data={rows} columns={columns} actions={actions} loading={!query.isSuccess} searchable={false} sortable={false} paginated={false} emptyTitle={pageUnavailable ? "This page is no longer available. Use Previous to return to available reports." : query.isPlaceholderData ? "Updating reports…" : filtered ? "No reports match the selected filters." : "No daily site reports available."} />
+          <DataTable data={rows} columns={columns} actions={actions} getRowProps={getRowProps} loading={!query.isSuccess} searchable={false} sortable={false} paginated={false} emptyTitle={pageUnavailable ? "This page is no longer available. Use Previous to return to available reports." : query.isPlaceholderData ? "Updating reports…" : filtered ? "No reports match the selected filters." : "No daily site reports available."} />
         </div>
         {query.isSuccess && meta && <nav className="daily-reports-pagination" aria-label="Daily reports pagination">
           <span aria-live="polite">{query.isFetching ? "Updating reports…" : `${meta.total} reports · ${pageUnavailable ? "Page no longer available" : `Page ${meta.current_page} of ${meta.last_page}`}`}</span>

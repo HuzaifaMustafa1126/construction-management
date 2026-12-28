@@ -7,23 +7,36 @@ use App\Services\DailySiteReportPdfWorkspace;
 use Illuminate\Contracts\Console\Kernel;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
-if (PHP_SAPI !== 'cli' || $argc !== 2 || realpath($argv[1]) !== $argv[1]) {
+if (PHP_SAPI !== 'cli' || $argc !== 4 || realpath($argv[1]) !== $argv[1] || ! preg_match('/\A[a-f0-9]{64}\z/', $argv[2])) {
     exit(1);
 }
 $workspace = $argv[1];
-$resultPath = $workspace.DIRECTORY_SEPARATOR.'result.json';
 $result = ['status' => 503];
 $reserve = str_repeat(' ', 65536);
-register_shutdown_function(static function () use (&$reserve, $resultPath): void {
+register_shutdown_function(static function () use (&$reserve): void {
     $reserve = null;
     $error = error_get_last();
     if ($error && $error['type'] === E_ERROR && str_contains($error['message'], 'Allowed memory size')) {
-        @file_put_contents($resultPath, '{"status":422}');
+        fwrite(STDOUT, '{"status":422}');
     }
 });
 try {
-    // Override bootstrap environment for this child only; no shared cache or database.
-    foreach (['APP_CONFIG_CACHE' => $workspace.DIRECTORY_SEPARATOR.'config-cache.php',
+    $inputPath = $workspace.DIRECTORY_SEPARATOR.'input.json';
+    $limit = filter_var($argv[3], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => PHP_INT_MAX - 1]]);
+    $size = realpath($inputPath) === $inputPath && ! is_link($inputPath) && is_file($inputPath)
+        ? @filesize($inputPath)
+        : false;
+    $manifest = $limit !== false && $size !== false && $size > 0 && $size <= $limit
+        ? @file_get_contents($inputPath, length: $size + 1)
+        : false;
+    if (! is_string($manifest) || strlen($manifest) !== $size || ! hash_equals($argv[2], hash('sha256', $manifest))) {
+        throw new RuntimeException('PDF workspace input is unavailable.');
+    }
+    $input = json_decode($manifest, true, 512, JSON_THROW_ON_ERROR);
+    unset($manifest);
+    // A path below the script file cannot resolve to a pre-existing config cache.
+    // Keep the child isolated from the application's database and storage.
+    foreach (['APP_CONFIG_CACHE' => __FILE__.DIRECTORY_SEPARATOR.'config-cache.php',
         'LARAVEL_STORAGE_PATH' => $workspace, 'DB_CONNECTION' => 'sqlite', 'DB_DATABASE' => ':memory:',
         'DB_URL' => '(null)', 'CACHE_STORE' => 'array', 'SESSION_DRIVER' => 'array', 'QUEUE_CONNECTION' => 'sync'] as $key => $value) {
         putenv($key.'='.$value);
@@ -32,8 +45,6 @@ try {
     require dirname(__DIR__).'/vendor/autoload.php';
     $app = require dirname(__DIR__).'/bootstrap/app.php';
     $app->make(Kernel::class)->bootstrap();
-    $inputPath = $workspace.DIRECTORY_SEPARATOR.'input.json';
-    $input = json_decode(file_get_contents($inputPath), true, 512, JSON_THROW_ON_ERROR);
     $limits = $input['limits'];
     config(['daily_site_report_pdf.limits' => $limits, 'filesystems.disks.local.root' => $input['local_root'],
         'view.compiled' => $workspace, 'dompdf.public_path' => $workspace,
@@ -50,13 +61,14 @@ try {
     $bytes = $pdf->output();
     abort_if(strlen($bytes) > $limits['pdf_bytes'] || DailySiteReportPdfWorkspace::bytes($workspace) + strlen($bytes) > $limits['workspace_bytes'], 422);
     $path = $workspace.DIRECTORY_SEPARATOR.'report.pdf';
-    abort_unless(file_put_contents($path, $bytes) === strlen($bytes), 503);
+    DailySiteReportPdfWorkspace::writeNewFile($path, $bytes);
     $result = ['status' => 200, 'image_ms' => $imageMs, 'render_ms' => (hrtime(true) - $start) / 1e6,
         'pages' => $pdf->getDomPDF()->getCanvas()->get_page_count(), 'php_peak_bytes' => memory_get_peak_usage(true),
-        'normalized_pixels' => $images['pixels'], 'normalized_bytes' => $images['bytes'], 'pdf_bytes' => strlen($bytes)];
+        'normalized_pixels' => $images['pixels'], 'normalized_bytes' => $images['bytes'], 'pdf_bytes' => strlen($bytes),
+        'pdf_digest' => hash('sha256', $bytes)];
 } catch (HttpExceptionInterface $exception) {
     $result = ['status' => $exception->getStatusCode() === 422 ? 422 : 503];
 } catch (Throwable) {
     $result = ['status' => 503];
 }
-file_put_contents($resultPath, json_encode($result, JSON_THROW_ON_ERROR));
+fwrite(STDOUT, json_encode($result, JSON_THROW_ON_ERROR));

@@ -8,6 +8,7 @@ use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Models\User;
 use App\Services\DailySiteReportPdfProcess;
+use App\Services\DailySiteReportPdfWorkspace;
 use App\Services\SitePhotoDerivativeFiles;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +18,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Tests\TestCase;
 
 class DailySiteReportPdfEndpointTest extends TestCase
@@ -57,10 +59,10 @@ class DailySiteReportPdfEndpointTest extends TestCase
 
             public int $requestStarted = 0;
 
-            public function run(string $workspace, int $deadline): array
+            public function run(string $workspace, int $deadline, string $manifestDigest): array
             {
                 $preparation = $this->requestStarted ? (hrtime(true) - $this->requestStarted) / 1e6 : 0;
-                $this->metrics = parent::run($workspace, $deadline);
+                $this->metrics = parent::run($workspace, $deadline, $manifestDigest);
                 $this->metrics['request_to_child_ms'] = $preparation;
                 if ($this->after !== null) {
                     ($this->after)();
@@ -88,6 +90,67 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $this->assertGreaterThan(2, $this->process->metrics['pages']);
     }
 
+    public function test_report_resources_advertise_pdf_only_when_scoped_eligible_and_enabled(): void
+    {
+        $detail = substr($this->url(), 0, -4);
+        $collection = '/api/v1/daily-reports';
+        $client = $this->actor('client', true);
+        Sanctum::actingAs($client);
+        $this->getJson($detail)->assertOk()->assertJsonPath('data.pdf_download_available', true)
+            ->assertJsonMissingPath('data.issues');
+        $this->getJson($collection)->assertOk()->assertJsonPath('data.0.pdf_download_available', true);
+
+        config(['daily_site_report_pdf.runtime_verified' => false]);
+        $this->getJson($detail)->assertOk()->assertJsonPath('data.pdf_download_available', false);
+        $this->getJson($collection)->assertOk()->assertJsonPath('data.0.pdf_download_available', false);
+        config(['daily_site_report_pdf.runtime_verified' => true, 'daily_site_report_pdf.enabled' => false]);
+        $this->getJson($detail)->assertOk()->assertJsonPath('data.pdf_download_available', false);
+
+        config(['daily_site_report_pdf.enabled' => true]);
+        $mixed = $this->actor('client');
+        $this->grantRole($mixed, 'company_admin');
+        Sanctum::actingAs($mixed);
+        $this->getJson($detail)->assertNotFound();
+        $this->getJson($collection)->assertOk()->assertJsonCount(0, 'data');
+
+        DB::table('daily_site_reports')->where('id', $this->report->id)->update(['is_client_visible' => false]);
+        Sanctum::actingAs($client);
+        $this->getJson($detail)->assertNotFound();
+        Sanctum::actingAs($this->admin);
+        $this->getJson($detail)->assertOk()->assertJsonPath('data.pdf_download_available', true);
+        DB::table('daily_site_reports')->where('id', $this->report->id)->update(['status' => 'draft']);
+        $this->getJson($detail)->assertOk()->assertJsonPath('data.pdf_download_available', false);
+        $this->getJson($collection)->assertOk()->assertJsonPath('data.0.pdf_download_available', false);
+    }
+
+    public function test_pdf_workspace_rejects_unverified_input_and_preserves_an_existing_file(): void
+    {
+        $workspace = new DailySiteReportPdfWorkspace;
+        try {
+            $path = $workspace->path.DIRECTORY_SEPARATOR.'input.json';
+            DailySiteReportPdfWorkspace::writeNewFile($path, '{}');
+            try {
+                DailySiteReportPdfWorkspace::writeNewFile($path, '{"second":true}');
+                $this->fail('Exclusive creation should reject an existing file.');
+            } catch (HttpExceptionInterface $exception) {
+                $this->assertSame(503, $exception->getStatusCode());
+                $this->assertSame('{}', file_get_contents($path));
+            }
+        } finally {
+            $workspace->cleanup();
+        }
+
+        $this->app->instance(DailySiteReportPdfProcess::class, new class extends DailySiteReportPdfProcess
+        {
+            public function run(string $workspace, int $deadline, string $manifestDigest): array
+            {
+                return parent::run($workspace, $deadline, str_repeat('0', 64));
+            }
+        });
+        $this->request($this->admin)->assertServiceUnavailable();
+        $this->assertClean();
+    }
+
     public function test_real_photo_downloads_preserve_hashes_and_records(): void
     {
         $visible = $this->photo('VISIBLE CAPTION', true, 1200, 800);
@@ -106,10 +169,10 @@ class DailySiteReportPdfEndpointTest extends TestCase
         {
             public int $partialImages = 0;
 
-            public function run(string $workspace, int $deadline): array
+            public function run(string $workspace, int $deadline, string $manifestDigest): array
             {
                 try {
-                    return parent::run($workspace, hrtime(true) + 1_000_000_000);
+                    return parent::run($workspace, hrtime(true) + 1_000_000_000, $manifestDigest);
                 } finally {
                     // The process handle has been terminated and reaped before this returns.
                     $this->partialImages = count(glob($workspace.'/*.jpg')) + count(glob($workspace.'/*.png'));
@@ -197,9 +260,9 @@ class DailySiteReportPdfEndpointTest extends TestCase
         // This is a real child-process interruption, after authorization and manifest creation.
         $this->app->instance(DailySiteReportPdfProcess::class, new class extends DailySiteReportPdfProcess
         {
-            public function run(string $workspace, int $deadline): array
+            public function run(string $workspace, int $deadline, string $manifestDigest): array
             {
-                return parent::run($workspace, hrtime(true) + 10_000_000);
+                return parent::run($workspace, hrtime(true) + 10_000_000, $manifestDigest);
             }
         });
         $this->request($this->admin)->assertServiceUnavailable();

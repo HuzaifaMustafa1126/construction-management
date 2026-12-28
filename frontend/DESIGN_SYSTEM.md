@@ -20,7 +20,7 @@ Projects reuse `PageHeader`, `SectionCard`, shared form controls, `ConfirmDialog
 
 The project portfolio card view is a responsive alternative presentation of the same server-owned page and filters as the list view. Cards use semantic surface, border, text, spacing, and radius tokens; action visibility uses exact effective permissions. Project detail navigation uses the shared tab control for Overview and Team without placeholder phase/task tabs.
 
-Daily reports reuse the same primitives and global table. The only shared icon addition is the Heroicons Outline `ClipboardDocumentListIcon` registered as `reports`. Workforce rows, report metadata, review controls, and project report cards use semantic tokens and collapse to single-column controls on small screens; no alternate component or theme system was introduced.
+Daily reports reuse the same primitives and global table. The icon registry provides `reports` for report navigation and `review` for report review. The directory uses shared icon buttons and a native title link for keyboard navigation. DataTable's optional `getRowProps` lets the directory add pointer navigation while keeping the table semantics and independent actions. Workforce rows, report metadata, review action cards, and project report cards use semantic tokens and collapse to single-column controls on small screens.
 
 Site photos add only the Heroicons Outline `CameraIcon` under the shared `photos` registry name. Feature-local gallery cards, protected-image placeholders, upload previews/progress, and the viewer use existing controls and semantic tokens. Grids preserve image aspect ratio and collapse to one column on small screens.
 
