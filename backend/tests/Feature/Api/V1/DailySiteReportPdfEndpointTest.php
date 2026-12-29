@@ -7,11 +7,14 @@ use App\Models\DailySiteReport;
 use App\Models\Project;
 use App\Models\SitePhoto;
 use App\Models\User;
+use App\Services\CompanyLogo;
+use App\Services\DailySiteReportPdfData;
 use App\Services\DailySiteReportPdfProcess;
 use App\Services\DailySiteReportPdfWorkspace;
 use App\Services\DocumentTemplateRegistry;
 use App\Services\SitePhotoDerivativeFiles;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Queue;
@@ -78,6 +81,61 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $this->app->instance(DailySiteReportPdfProcess::class, $this->process);
     }
 
+    public function test_managed_logo_is_rendered_only_from_current_authorized_branding(): void
+    {
+        $url = '/api/v1/company/logo';
+        $settingsUrl = '/api/v1/company/document-settings/daily_site_report';
+        Sanctum::actingAs($this->admin);
+        $definition = $this->getJson($settingsUrl)->assertOk()->json('data');
+        $payload = array_intersect_key($definition, array_flip(['template_id', 'schema_version', 'settings']));
+        DB::table('companies')->where('id', $this->company->id)->update(['logo' => 'https://invalid.example/legacy.jpg']);
+        $payload['settings']['header']['show_logo'] = true;
+        $this->putJson($settingsUrl, $payload, ['If-Match' => '"0"'])->assertOk();
+        $this->sample('logo-legacy', $this->admin, ['Synthetic Construction']);
+        $this->assertNull($this->process->input['logo']);
+
+        $client = $this->actor('client', true);
+        foreach (['wide' => [640, 160], 'square' => [280, 280], 'portrait' => [180, 360]] as $shape => [$width, $height]) {
+            $png = $this->sampleLogo($width, $height, $shape);
+            Sanctum::actingAs($this->admin);
+            $this->postJson($url, ['logo' => UploadedFile::fake()->createWithContent('symbol.png', $png)])->assertOk();
+            $this->sample('logo-'.$shape, $this->admin, ['Synthetic Construction']);
+            $this->assertNotNull($this->process->input['logo']);
+            $this->assertGreaterThan(0, $this->process->metrics['normalized_pixels']);
+            $this->assertSame(127, imagecolorat(imagecreatefromstring($this->getJson($url)->assertOk()->getContent()), 0, 0) >> 24);
+        }
+        $folder = "companies/{$this->company->id}/branding/logos";
+        $disk = Storage::disk('local');
+        $file = $disk->files($folder)[0];
+        $original = $disk->get($file);
+        $disk->put($file, 'Unreadable synthetic image');
+        $this->getJson($url)->assertNotFound();
+        $this->sample('logo-corrupt', $this->admin, ['Synthetic Construction']);
+        $this->assertNull($this->process->input['logo']);
+        $disk->delete($file);
+        $this->sample('logo-missing', $this->admin, ['Synthetic Construction']);
+        $this->assertNull($this->process->input['logo']);
+        $disk->put($file, $original);
+
+        $this->sample('logo-client', $client, ['Synthetic Construction'], ['PRIVATE ISSUE', 'PRIVATE CONTACT']);
+        $this->assertGreaterThan(0, $this->process->metrics['normalized_pixels']);
+        $this->getJson($url)->assertForbidden();
+        Sanctum::actingAs($this->admin);
+        $payload['settings']['header']['show_logo'] = false;
+        $this->putJson($settingsUrl, $payload, ['If-Match' => '"1"'])->assertOk();
+        $this->sample('logo-disabled', $this->admin, ['Synthetic Construction']);
+        $this->assertNull($this->process->input['logo']);
+        $payload['settings']['header']['show_logo'] = true;
+        $this->putJson($settingsUrl, $payload, ['If-Match' => '"2"'])->assertOk();
+        // Avoid nesting an HTTP request, which would clear the in-flight tenant context.
+        $this->process->after = fn () => app(CompanyLogo::class)->change($this->admin, null);
+        $this->request($this->admin)->assertConflict();
+        $this->process->after = null;
+        $this->assertClean();
+        $this->sample('logo-removed', $this->admin, ['Synthetic Construction']);
+        $this->assertNull($this->process->input['logo']);
+    }
+
     public function test_actual_internal_client_mixed_and_large_pdf_downloads(): void
     {
         DB::table('daily_site_reports')->where('id', $this->report->id)->update(['is_client_visible' => false]);
@@ -100,6 +158,10 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $definition = app(DocumentTemplateRegistry::class)->definition($type);
         $settings = $definition['defaults'];
         $settings['header']['heading'] = 'Internal heading';
+        $settings['header']['subtitle'] = 'Team copy';
+        $settings['branding']['primary_color'] = '#183D54';
+        $settings['formatting']['header_style'] = 'panel';
+        $settings['footer']['page_numbering'] = 'none';
         $settings['footer']['text'] = 'Internal footer';
         $settings['footer']['show_company_contacts'] = true;
         $settings['sections'] = array_reverse($settings['sections']);
@@ -120,11 +182,14 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $this->request($this->admin)->assertOk();
         $this->assertSame(0, $this->process->input['presentation']['revision']);
         $this->assertSame($definition['defaults'], $this->process->input['presentation']['settings']);
+        $this->assertSame($definition['section_order'], array_values(array_diff(
+            $this->process->input['presentation']['section_layout'], ['work_summary']
+        )));
 
         $this->putJson($url, ['template_id' => $definition['template_id'], 'schema_version' => 1, 'settings' => $settings],
             ['If-Match' => '"0"'])->assertOk();
 
-        $this->sample('customized', $this->admin, ['Synthetic project', 'Synthetic report', 'Completed synthetic work'],
+        $this->sample('customized', $this->admin, ['Internal heading', 'Team copy', 'Internal footer', 'Synthetic project', 'Synthetic report', 'Completed synthetic work'],
             ['PRIVATE ISSUE', 'SUPPRESSED PHOTO']);
         $this->assertSame(1, $this->process->input['presentation']['revision']);
         $this->assertSame($settings, $this->process->input['presentation']['settings']);
@@ -135,9 +200,10 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $this->assertSame([], $this->process->input['images']);
 
         $this->sample('customized-client', $this->actor('client', true), ['Daily Site Report', 'Completed synthetic work'],
-            ['Internal heading', 'Internal footer', 'PRIVATE ISSUE', 'PRIVATE CONTACT', 'SUPPRESSED PHOTO']);
+            ['Internal heading', 'Team copy', 'Internal footer', 'PRIVATE ISSUE', 'PRIVATE CONTACT', 'SUPPRESSED PHOTO']);
         $input = $this->process->input;
         $this->assertSame('Daily Site Report', $input['presentation']['settings']['header']['heading']);
+        $this->assertNull($input['presentation']['settings']['header']['subtitle']);
         $this->assertNull($input['presentation']['settings']['footer']['text']);
         $this->assertArrayNotHasKey('address', $input['data']['company']);
         $this->assertArrayNotHasKey('activities', $input['data']);
@@ -157,6 +223,7 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $this->getJson($url)->assertServiceUnavailable();
         $this->deleteJson($url, [], ['If-Match' => '"0"'])->assertServiceUnavailable();
         $this->sample('before-settings-migration', $this->admin, ['PRIVATE ISSUE', 'Completed synthetic work']);
+        $this->assertSame(DailySiteReportPdfData::DEFAULT_SECTION_LAYOUT, $this->process->input['presentation']['section_layout']);
         $this->assertSame(0, $this->process->input['presentation']['revision']);
         $this->assertFalse(Schema::hasTable('company_document_settings'));
     }
@@ -369,6 +436,105 @@ class DailySiteReportPdfEndpointTest extends TestCase
         $this->assertClean();
     }
 
+    private function sampleLogo(int $width, int $height, string $shape): string
+    {
+        $image = imagecreatetruecolor($width, $height);
+        imagealphablending($image, false);
+        imagesavealpha($image, true);
+        imagefill($image, 0, 0, imagecolorallocatealpha($image, 255, 255, 255, 127));
+        $navy = imagecolorallocate($image, 24, 52, 74);
+        $rust = imagecolorallocate($image, 194, 65, 12);
+        $unit = (int) (min($width, $height) / 10);
+        $x = (int) ($width / 2);
+        $y = (int) ($height / 2);
+        imagefilledrectangle($image, $x - 4 * $unit, $y, $x - 2 * $unit, $y + 4 * $unit, $navy);
+        imagefilledrectangle($image, $x - $unit, $y - 2 * $unit, $x + $unit, $y + 4 * $unit, $navy);
+        imagefilledrectangle($image, $x + 2 * $unit, $y - 4 * $unit, $x + 4 * $unit, $y + 4 * $unit, $rust);
+        if ($shape === 'wide') {
+            imagefilledrectangle($image, $unit, $y + 3 * $unit, $width - $unit, $y + 4 * $unit, $navy);
+        }
+        ob_start();
+        imagepng($image);
+        $png = ob_get_clean();
+
+        return $png;
+    }
+
+    public function test_template_sample_projection_and_integrity(): void
+    {
+        $url = '/api/v1/company/document-settings/daily_site_report';
+        Sanctum::actingAs($this->admin);
+        $definition = $this->getJson($url)->assertOk()->json('data');
+        $input = array_intersect_key($definition, array_flip(['template_id', 'schema_version', 'settings'])) + ['audience' => 'internal'];
+        $endpoint = $url.'/preview';
+        $this->postJson($endpoint, $input + ['html' => 'extra'])->assertUnprocessable();
+        $this->postJson($endpoint, array_replace_recursive($input, ['settings' => ['header' => ['heading' => '<img>']]]))->assertUnprocessable();
+        $this->postJson('/api/v1/company/logo', ['logo' => UploadedFile::fake()->createWithContent('sample.png', $this->sampleLogo(320, 160, 'wide'))])->assertOk();
+        $before = DB::table('activity_log')->count();
+        foreach (['default', 'custom', 'client', 'minimal'] as $variant) {
+            if ($variant === 'custom') {
+                $input['settings']['header']['show_logo'] = true;
+                $input['settings']['header']['heading'] = 'Private shift diary';
+                $input['settings']['branding']['primary_color'] = '#154838';
+                $input['settings']['formatting']['spacing'] = 'compact';
+                $input['settings']['photographs']['columns'] = 1;
+                $input['settings']['sections'] = array_reverse($input['settings']['sections']);
+            }
+            if ($variant === 'client') {
+                $input['audience'] = 'client';
+            }
+            if ($variant === 'minimal') {
+                foreach ($input['settings']['sections'] as &$section) {
+                    $section['visible'] = false;
+                }
+                unset($section);
+            }
+            $result = $this->postJson($endpoint, $input)->assertOk()->assertHeader('Content-Type', 'application/pdf');
+            $this->assertStringContainsString('daily-site-report-'.$input['audience'].'-sample.pdf', $result->headers->get('Content-Disposition'));
+            $this->assertStringContainsString('no-store', $result->headers->get('Cache-Control'));
+            $this->assertStringStartsWith('%PDF-', $result->getContent());
+            $this->assertSame($variant !== 'default', $this->process->input['logo'] !== null);
+            $data = $this->process->input['data'];
+            $this->assertArrayHasKey('work_completed', $data['report']);
+            $this->assertContains('work_summary', $this->process->input['presentation']['section_layout']);
+            $this->assertStringNotContainsString('Synthetic project', json_encode($data));
+            if ($input['audience'] === 'client') {
+                $this->assertSame(['name'], array_keys($data['company']));
+                $this->assertArrayNotHasKey('activities', $data);
+                $this->assertArrayNotHasKey('materials', $data);
+                $this->assertStringNotContainsString('Private shift diary', json_encode($this->process->input));
+                foreach (['total_man_hours', 'review_notes', 'issues', 'safety_notes', 'visitor_notes'] as $key) {
+                    $this->assertArrayNotHasKey($key, $data['report']);
+                }
+            } else {
+                $this->assertSame(112, $data['report']['total_man_hours']);
+                $this->assertStringContainsString('/Subtype /Image', $result->getContent());
+            }
+            $this->assertCount(match ($variant) {
+                'minimal' => 0, 'client' => 1, default => 2
+            }, $this->process->input['images']);
+            $this->assertClean();
+            if (getenv('S5237_KEEP_PDF_SAMPLES') === '1') {
+                file_put_contents(config('view.compiled').'/'.$variant.'.pdf', $result->getContent());
+            }
+        }
+        $this->assertDatabaseCount('company_document_settings', 0);
+        $this->assertSame($before, DB::table('activity_log')->count());
+        $this->grantRole($this->admin, 'company_admin')->revokePermissionTo('company.update');
+        $this->postJson($endpoint, $input)->assertForbidden();
+        $input['settings'] = $definition['settings'];
+        $this->postJson($endpoint, $input)->assertOk();
+        $this->process->after = fn () => DB::table('companies')->where('id', $this->company->id)->update(['name' => 'Changed']);
+        $this->postJson($endpoint, $input)->assertConflict();
+        $this->assertClean();
+        config(['daily_site_report_pdf.enabled' => false]);
+        $this->postJson($endpoint, $input)->assertStatus(503);
+        $this->grantRole($this->admin, 'client');
+        $this->postJson($endpoint, $input)->assertForbidden();
+        Sanctum::actingAs($this->actor('client', true));
+        $this->postJson($endpoint, $input)->assertForbidden();
+    }
+
     private function actor(string $role, bool $assigned = false): User
     {
         $actor = User::factory()->for($this->company)->create(['status' => User::STATUS_ACTIVE]);
@@ -457,11 +623,18 @@ class DailySiteReportPdfEndpointTest extends TestCase
             $text .= @gzuncompress(substr($bytes, $streamStart, $length)) ?: '';
             $offset = $streamStart + $length;
         }
+        if (in_array($name, ['customized', 'customized-client'], true)) {
+            $this->assertFalse(str_contains($text, mb_convert_encoding('Page 1 of', 'UTF-16BE', 'UTF-8')));
+        }
         foreach ($expected as $value) {
             $this->assertTrue(str_contains($text, mb_convert_encoding($value, 'UTF-16BE', 'UTF-8')), "PDF text missing: {$value}");
         }
         foreach ($excluded as $value) {
             $this->assertFalse(str_contains($text, mb_convert_encoding($value, 'UTF-16BE', 'UTF-8')), "Unexpected PDF text: {$value}");
+        }
+        if (str_starts_with($name, 'logo-')) {
+            $this->assertSame(in_array($name, ['logo-wide', 'logo-square', 'logo-portrait', 'logo-client'], true),
+                str_contains($bytes, '/Subtype /Image'));
         }
         if (str_contains($name, 'photos')) {
             $this->assertStringContainsString('/Subtype /Image', $bytes);

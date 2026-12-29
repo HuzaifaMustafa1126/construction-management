@@ -2,12 +2,14 @@ import { Link } from "react-router-dom";
 import { PageHeader, SectionCard, AppIcon } from "../../../components/ui/AppUI";
 import { AppRadio, AppSwitch } from "../../../components/ui/Controls";
 import { useTheme } from "../../../lib/theme/useTheme";
+import { useDocumentAccess } from "../documents/branding";
 import { useAuth } from "../../auth/context/AuthContext";
 
 export default function SettingsPage() {
   const settings = useTheme();
   const { user: contextUser } = useAuth();
   const user = contextUser;
+  const access = useDocumentAccess();
   const roles = user?.roles
     ?.map((role) => (typeof role === "string" ? role : role.name))
     .filter(Boolean)
@@ -19,6 +21,21 @@ export default function SettingsPage() {
         title="Settings"
         description="Account information and browser presentation preferences."
       />
+      {access && (
+        <SectionCard title="Company settings">
+          <div className="button-group">
+            <Link className="app-button secondary" to="/company">
+              <AppIcon name="company" /> Company Profile
+            </Link>
+            <Link
+              className="app-button secondary"
+              to="/settings/document-templates"
+            >
+              <AppIcon name="reports" /> Document Templates
+            </Link>
+          </div>
+        </SectionCard>
+      )}
       <SectionCard title="Appearance">
         <div className="settings-grid">
           <fieldset>

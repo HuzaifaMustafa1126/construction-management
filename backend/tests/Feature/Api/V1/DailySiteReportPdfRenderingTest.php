@@ -143,6 +143,44 @@ class DailySiteReportPdfRenderingTest extends TestCase
         }
     }
 
+    public function test_premium_presentation_uses_validated_presets_and_mandatory_fields(): void
+    {
+        $data = $this->internalProjection();
+        $settings = config('document_templates.daily_site_report.defaults');
+        $settings['branding']['primary_color'] = '#154F46';
+        $settings['branding']['accent_color'] = '#C8993D';
+        $settings['header'] = array_replace($settings['header'], [
+            'heading' => 'Construction field record', 'subtitle' => 'North bridge development',
+            'report_number' => 'compact', 'report_date' => 'long', 'show_company_information' => false,
+        ]);
+        $settings['formatting'] = array_replace($settings['formatting'], [
+            'header_style' => 'panel', 'section_heading' => 'plain', 'spacing' => 'compact', 'progress' => 'text',
+        ]);
+        $settings['footer'] = ['page_numbering' => 'none', 'text' => 'Engineering division', 'show_company_contacts' => true];
+        $data['presentation'] = ['settings' => $settings, 'section_layout' => ['work_summary', 'workforce', 'reported_progress', 'site_conditions']];
+        $custom = $this->renderReport('custom-brand', $data);
+        foreach (['Construction field record', 'North bridge development', 'Engineering division', '21 December 2026', '#42', 'example@example.test'] as $value) {
+            $this->assertRendered($value, $custom);
+        }
+        $this->assertStringNotContainsString('Private contact address', $custom['text']);
+        $this->assertStringContainsString('#154F46', $custom['text']);
+        $this->assertStringContainsString('#C8993D', $custom['text']);
+        $this->assertStringNotContainsString('<div class="track">', $custom['html']);
+        $this->assertLessThan(strpos($custom['text'], 'Weather'), strpos($custom['text'], 'Workforce'));
+
+        $data['presentation']['section_layout'] = ['work_summary'];
+        $data['presentation']['settings']['footer']['page_numbering'] = 'page_of_total';
+        $data['presentation']['settings']['footer']['show_company_contacts'] = false;
+        $minimal = $this->renderReport('mandatory-only', $data);
+        $this->assertSame(1, $minimal['pages']);
+        foreach (['North bridge works', 'Foundation and utility works', 'Work summary', 'PRJ-001'] as $value) {
+            $this->assertRendered($value, $minimal);
+        }
+        foreach (['Workforce', 'Weather', 'Historical cement', 'example@example.test', 'Report progress'] as $value) {
+            $this->assertStringNotContainsString($value, $minimal['text']);
+        }
+    }
+
     public function test_optional_sections_and_unknown_hours_remain_distinct_from_recorded_zero(): void
     {
         $empty = $this->internalProjection();
@@ -204,26 +242,27 @@ class DailySiteReportPdfRenderingTest extends TestCase
         $data['materials'][98]['notes'] = str_repeat("N\n", 100).'MULTILINEEND';
         $data['activities'][49]['description'] = 'ACTROW-050 '.str_repeat("Detailed continuation of an activity with a long description.\n", 30).'ACTIVITYEND';
         $data['activities'][49]['phase_name_snapshot'] = str_repeat('Historical phase name ', 8).'PHASEEND';
-        for ($i = 1; $i <= 9; $i++) {
+        for ($i = 1; $i <= 50; $i++) {
             $data['workers'][] = [
-                'worker_type' => sprintf('TRADE-%02d', $i).' '.str_repeat('Specialist construction team ', $i === 9 ? 5 : 1),
+                'worker_type' => sprintf('TRADE-%02d', $i).' '.str_repeat('Specialist construction team ', $i === 50 ? 5 : 1),
                 'workers_present' => 1, 'hours' => '7.50', 'man_hours' => '7.50',
             ];
         }
-        $data['report']['total_workers_present'] = 9;
-        $data['report']['total_man_hours'] = '67.50';
+        $data['report']['total_workers_present'] = 50;
+        $data['report']['total_man_hours'] = '375.00';
         $document = $this->renderReport('large-multipage', $data);
         $this->assertGreaterThan(4, $document['pages']);
         for ($i = 1; $i <= 100; $i++) {
             $this->assertRendered(sprintf('ACTROW-%03d', $i), $document);
             $this->assertRendered(sprintf('MATROW-%03d', $i), $document);
         }
-        for ($i = 1; $i <= 9; $i++) {
+        for ($i = 1; $i <= 50; $i++) {
             $this->assertRendered(sprintf('TRADE-%02d', $i), $document);
         }
-        foreach (['COMPANYEND', 'PROJECTEND', 'TITLEEND', 'WORKEND', 'NOTESEND', 'ACTIVITYEND', 'PHASEEND', 'MATERIALEND', 'MULTILINEEND', 'Material 99 details', '67.50'] as $marker) {
+        foreach (['COMPANYEND', 'PROJECTEND', 'TITLEEND', 'WORKEND', 'NOTESEND', 'ACTIVITYEND', 'PHASEEND', 'MATERIALEND', 'MULTILINEEND', 'Material 99 details', '375.00'] as $marker) {
             $this->assertRendered($marker, $document);
         }
+        $this->assertGreaterThan(1, substr_count($document['bytes'], mb_convert_encoding('Trade', 'UTF-16BE', 'UTF-8')));
         $this->assertGreaterThan(1, substr_count($document['bytes'], mb_convert_encoding('Historical material', 'UTF-16BE', 'UTF-8')));
         $this->assertGreaterThan(1, substr_count($document['bytes'], mb_convert_encoding('Activity description', 'UTF-16BE', 'UTF-8')));
     }
@@ -265,7 +304,7 @@ class DailySiteReportPdfRenderingTest extends TestCase
             $this->assertSame(0, $dom->getElementsByTagName('script')->length);
             $this->assertSame(0, $dom->getElementsByTagName('img')->length);
             $pdf->render();
-            DailySiteReportPdfPageNumbers::apply($dompdf);
+            DailySiteReportPdfPageNumbers::apply($dompdf, $data['presentation'] ?? null);
             $bytes = $pdf->output(['compress' => 0]);
             $pages = $dompdf->getCanvas()->get_page_count();
             $metrics = [
@@ -282,7 +321,10 @@ class DailySiteReportPdfRenderingTest extends TestCase
             $this->assertGreaterThan(0, $pages);
             $this->assertLessThanOrEqual(config('daily_site_report_pdf.limits.pdf_bytes'), strlen($bytes));
             for ($page = 1; $page <= $pages; $page++) {
-                $this->assertStringContainsString(mb_convert_encoding("Page {$page} of {$pages}", 'UTF-16BE', 'UTF-8'), $bytes);
+                $label = mb_convert_encoding("Page {$page} of {$pages}", 'UTF-16BE', 'UTF-8');
+                $this->assertSame(($data['presentation']['settings']['footer']['page_numbering'] ?? 'page_of_total') !== 'none',
+                    str_contains($bytes, $label), "Page numbering mismatch on page {$page}");
+
             }
             fwrite(STDOUT, "\n".json_encode($metrics, JSON_THROW_ON_ERROR).PHP_EOL);
             if (getenv('S583_KEEP_PDF_SAMPLES') === '1') {
@@ -291,7 +333,7 @@ class DailySiteReportPdfRenderingTest extends TestCase
                 File::put($samples.'/'.$name.'.pdf', $bytes);
             }
 
-            return compact('bytes', 'text', 'pages');
+            return compact('bytes', 'text', 'pages') + ['html' => $dom->saveHTML()];
         } finally {
             unset($pdf, $dompdf);
             File::deleteDirectory($workspace);

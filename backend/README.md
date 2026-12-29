@@ -593,15 +593,16 @@ for the routes, permission requirements, request example and response contract.
 The PDF pipeline authorizes the report recipient and builds the existing
 authorized projection before reading the report company's effective settings
 from the writer. Optional sections can remove fields or skip authorized photo
-selection. The default layout preserves the prior section positions. A custom
-layout renders mandatory identity, project and work summary first, then the
-visible optional sections in their configured order. Photo admission,
+selection. With the settings schema present, the premium A4 layout follows the registry
+order of visible optional sections. Identity, project and work summary are
+mandatory. With the default ordering, conditions and progress precede the
+summary. With reordered sections, the summary precedes optional content. Photo admission,
 publication, private storage and all export limits still apply. Client
 projection continues to exclude company contacts, internal attribution and
 review fields, workforce hours and man-hours, structured activities, materials,
 internal issues and delays, general notes, safety notes and visitor notes.
 Client heading, subtitle, footer and footer contact controls use server defaults
-in the worker manifest. Logo loading remains disabled.
+in the worker manifest. Only a verified, same-company managed logo may appear in an authorized client export.
 
 The effective presentation, selected section layout and revision travel with
 the digested worker manifest and participate in the final fingerprint check.
@@ -610,5 +611,40 @@ settings table is checked explicitly on the writer and preserves existing PDF
 output. Other database errors propagate. Apply migration
 `2026_12_29_090000_create_company_document_settings_table.php` before exposing
 settings management in a deployment. PDF availability and activation flags
-are unchanged by this integration. Visual customization implementation,
-preview and production qualification remain open.
+are unchanged by this integration. The premium template supports the registry's
+branding colors, header and footer controls, report number and date styles,
+spacing, section heading and progress presets, one or two photo columns,
+optional captions and page numbering. Preview and production qualification
+remain open.
+
+### Managed company branding
+
+The nullable companies.logo column holds a versioned, tenant-bound reference
+with a random 128-bit asset ID, normalized file digest and keyed signature.
+It fits the existing 255-character column. No migration is required. Keep
+the existing APP_KEY (or retain it in APP_PREVIOUS_KEYS during rotation)
+and private local disk together when restoring a deployment. Legacy strings
+remain opaque. Upload intentionally replaces the reference without following
+or removing the legacy target. Only a signed managed reference can be retired.
+
+The company row lock serializes logo changes with profile edits. A fresh
+exclusive PNG is written to the local private disk under
+`companies/{tenant}/branding/logos/{asset}.png` and verified before saving.
+Only the normalized image is retained. The transaction includes a single
+`company.logo_uploaded`, `company.logo_replaced` or `company.logo_removed`
+activity with actor, tenant, asset IDs and applicable dimensions. Failed
+writes recheck the candidate against the writer. After commit, old files
+are retired only after checking that the company no longer references them.
+A crash or inaccessible filesystem can leave an unreferenced private file.
+The implementation assumes a shared private local filesystem for all app nodes.
+
+After report authorization, the renderer includes the current logo ID and
+verified PNG in the render fingerprint and digest-protected manifest only when
+enabled. The existing private child stages the PNG in its own workspace inside
+Dompdf's local chroot. Eligible photographs consume their usual budget first.
+If the remaining image or workspace allowance cannot fit the logo, the worker
+keeps the company name. The logo fits a 32 mm by 16 mm area with its proportions
+preserved. Final snapshot verification rejects changed branding with 409.
+This disclosure is limited to existing approved PDF recipients including
+assigned clients of published reports. The standalone image requires company
+settings eligibility. See the [API handover](../docs/S5_FRONTEND_API_CONTRACT.md#company-logo-s5235).

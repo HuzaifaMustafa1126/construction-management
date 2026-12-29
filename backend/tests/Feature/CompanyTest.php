@@ -10,8 +10,10 @@ use App\Services\DocumentTemplateRegistry;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -19,6 +21,95 @@ use Tests\TestCase;
 class CompanyTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_managed_company_logo_upload_validation_isolation_and_retirement(): void
+    {
+        Storage::fake('local');
+        $url = '/api/v1/company/logo';
+        $company = Company::factory()->create(['logo' => 'https://invalid.example/old.png']);
+        $admin = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $this->grantRole($admin, 'company_admin');
+        $this->actingAs($admin);
+        $this->getJson($url)->assertNotFound();
+        $this->getJson('/api/v1/company')->assertJsonPath('data.logo', 'https://invalid.example/old.png');
+        $file = fn () => UploadedFile::fake()->image('brand.png', 1200, 300);
+        $this->postJson($url, ['company_id' => $company->id, 'logo' => $file()])->assertUnprocessable();
+        $this->postJson($url, ['logo' => $file()])->assertOk()->assertJsonPath('data.logo.width', 512)
+            ->assertJsonPath('data.logo.height', 128)->assertJsonPath('data.logo.mime_type', 'image/png');
+        $first = $this->getJson($url)->assertOk()->assertHeader('Content-Type', 'image/png')
+            ->assertHeader('X-Content-Type-Options', 'nosniff')->getContent();
+        $this->assertSame(IMAGETYPE_PNG, getimagesizefromstring($first)[2]);
+        $ref = $company->refresh()->logo;
+        $this->getJson('/api/v1/company')->assertOk()->assertJsonPath('data.logo', null);
+        $this->patchJson('/api/v1/company', ['logo' => $ref])->assertUnprocessable();
+        $this->patchJson('/api/v1/company', ['logo' => null, 'city' => 'Synthetic City'])->assertOk();
+        $this->assertSame($ref, $company->refresh()->logo);
+        $this->assertStringNotContainsString($ref, $company->toJson());
+        $this->assertSame('Synthetic City', $company->city);
+
+        foreach ([
+            UploadedFile::fake()->createWithContent('truncated.png', substr($first, 0, -12)),
+            UploadedFile::fake()->createWithContent('wrapped.png', $first.'trailing data'),
+            'https://invalid.example/file.png', UploadedFile::fake()->createWithContent('fake.png', '<?php echo 1;'),
+            UploadedFile::fake()->createWithContent('mark.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'),
+            UploadedFile::fake()->image('tall.png', 10, 2049), UploadedFile::fake()->image('wide.jpg', 2049, 10),
+            UploadedFile::fake()->image('big.png')->size(2049), UploadedFile::fake()->image('mark.gif'),
+        ] as $invalid) {
+            $this->postJson($url, ['logo' => $invalid])->assertUnprocessable()->assertJsonValidationErrors('logo');
+        }
+        $this->assertSame($first, $this->getJson($url)->assertOk()->getContent());
+
+        $other = Company::factory()->create(['logo' => $ref]);
+        $otherAdmin = User::factory()->for($other)->create(['status' => User::STATUS_ACTIVE]);
+        $this->grantRole($otherAdmin, 'company_admin');
+        $this->actingAs($otherAdmin)->getJson($url)->assertNotFound();
+        $this->deleteJson($url)->assertOk();
+        $this->actingAs($admin);
+        $this->assertSame($first, $this->getJson($url)->assertOk()->getContent());
+        $folder = "companies/{$company->id}/branding/logos";
+        $disk = Storage::disk('local');
+        $disk->put("companies/{$company->id}/projects/1/site-photos/keep.jpg", 'sentinel');
+
+        DB::unprepared("CREATE TEMP TRIGGER fail_logo_log BEFORE INSERT ON activity_log
+            WHEN NEW.event = 'company.logo_replaced' BEGIN SELECT RAISE(ABORT, 'Synthetic failure'); END");
+        try {
+            $this->postJson($url, ['logo' => $file()])->assertInternalServerError();
+        } finally {
+            DB::unprepared('DROP TRIGGER fail_logo_log');
+        }
+        $this->assertSame($ref, $company->refresh()->logo);
+        $this->assertSame($first, $this->getJson($url)->assertOk()->getContent());
+        $this->assertCount(1, $disk->files($folder));
+
+        foreach (['jpeg', 'webp'] as $suffix) {
+            $this->postJson($url, ['logo' => UploadedFile::fake()->image("new.{$suffix}", 45, 90)])->assertOk()
+                ->assertJsonPath('data.logo.width', 45)->assertJsonPath('data.logo.height', 90);
+            $this->assertSame(IMAGETYPE_PNG, getimagesizefromstring($this->getJson($url)->assertOk()->getContent())[2]);
+            $this->assertCount(1, $disk->files($folder));
+        }
+        $this->deleteJson($url)->assertOk()->assertJsonPath('data.has_logo', false);
+        $this->deleteJson($url)->assertOk();
+        $this->getJson($url)->assertNotFound();
+        $this->assertNull($company->refresh()->logo);
+        $this->assertSame([], $disk->files($folder));
+        $this->assertSame('sentinel', $disk->get("companies/{$company->id}/projects/1/site-photos/keep.jpg"));
+        $logs = DB::table('activity_log')->where('event', 'like', 'company.logo_%')->orderBy('id')->get();
+        $this->assertSame(['company.logo_uploaded', 'company.logo_replaced', 'company.logo_replaced', 'company.logo_removed'], $logs->pluck('event')->all());
+        foreach ($logs as $log) {
+            $this->assertSame($admin->id, (int) $log->causer_id);
+            $this->assertSame($company->id, (int) $log->subject_id);
+            $this->assertSame($company->id, json_decode($log->properties, true)['company_id']);
+        }
+
+        $staff = User::factory()->for($company)->create(['status' => User::STATUS_ACTIVE]);
+        $this->actingAs($staff)->getJson($url)->assertForbidden();
+        $this->postJson($url, ['logo' => $file()])->assertForbidden();
+        $this->grantRole($admin, 'client');
+        $admin->unsetRelation('roles')->unsetRelation('permissions');
+        $this->actingAs($admin)->getJson($url)->assertForbidden();
+        $this->postJson($url, ['logo' => $file()])->assertForbidden();
+        $this->deleteJson($url)->assertForbidden();
+    }
 
     public function test_document_settings_api_authorizes_validates_and_preserves_revision_and_audit_history(): void
     {
@@ -204,7 +295,7 @@ class CompanyTest extends TestCase
             'header.subtitle' => str_repeat('A', 121),
             'footer.text' => str_repeat('A', 161),
             'header.show_company_information' => 'true',
-            'header.show_logo' => true,
+            'header.show_logo' => 'true',
             'header.report_date' => 'custom',
             'footer.page_numbering' => 'custom',
             'formatting.typography' => 'custom',

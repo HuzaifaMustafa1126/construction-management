@@ -29,6 +29,9 @@ class Company extends Model
 
     public const SUBSCRIPTION_STATUS_SUSPENDED = 'suspended';
 
+    // Only the company profile serializer may return a legacy logo value.
+    protected $hidden = ['logo'];
+
     protected $fillable = [
         'name',
         'slug',

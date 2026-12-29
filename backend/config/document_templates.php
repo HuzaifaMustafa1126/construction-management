@@ -24,7 +24,7 @@ return [
         ],
         'options' => [
             'branding.background_color' => ['#FFFFFF'],
-            'header.show_logo' => [false],
+            'header.show_logo' => [false, true],
             'header.report_number' => ['labelled', 'compact'],
             'header.report_date' => ['iso', 'long'],
             'footer.page_numbering' => ['none', 'page_of_total'],

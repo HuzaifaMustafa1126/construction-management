@@ -23,7 +23,7 @@ class UpdateCompanyRequest extends FormRequest
             'country' => ['sometimes', 'nullable', 'string', 'max:100'],
             'postal_code' => ['sometimes', 'nullable', 'string', 'max:30'],
             'website' => ['sometimes', 'nullable', 'url:http,https', 'max:255'],
-            'logo' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'logo' => ['sometimes', 'nullable', 'string', 'max:255', 'not_regex:/^brand:v1:/i'],
             'currency' => ['sometimes', 'required', 'string', 'size:3'],
             'timezone' => ['sometimes', 'required', 'timezone'],
             'id' => ['prohibited'], 'company_id' => ['prohibited'], 'status' => ['prohibited'],

@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\ClientDirectoryController;
 use App\Http\Controllers\Api\CompanyController;
 use App\Http\Controllers\Api\CompanyDocumentSettingsController;
+use App\Http\Controllers\Api\CompanyLogoController;
 use App\Http\Controllers\Api\CompanyRegistrationController;
 use App\Http\Controllers\Api\DailySiteReportCollectionController;
 use App\Http\Controllers\Api\DailySiteReportController;
@@ -88,9 +89,14 @@ Route::prefix('v1')->group(function () {
             Route::put('/me', [ProfileController::class, 'update']);
             Route::put('/me/password', [ProfileController::class, 'password'])->middleware('throttle:5,1');
             Route::middleware('company.context')->group(function () {
+                Route::post('/company/document-settings/daily_site_report/preview', [CompanyDocumentSettingsController::class, 'preview'])
+                    ->middleware('throttle:daily-site-report-pdf');
                 Route::get('/company/document-settings/{documentType}', [CompanyDocumentSettingsController::class, 'show']);
                 Route::put('/company/document-settings/{documentType}', [CompanyDocumentSettingsController::class, 'update']);
                 Route::delete('/company/document-settings/{documentType}', [CompanyDocumentSettingsController::class, 'destroy']);
+                Route::get('/company/logo', [CompanyLogoController::class, 'show']);
+                Route::post('/company/logo', [CompanyLogoController::class, 'store']);
+                Route::delete('/company/logo', [CompanyLogoController::class, 'destroy']);
                 Route::get('/company', [CompanyController::class, 'show']);
                 Route::match(['put', 'patch'], '/company', [CompanyController::class, 'update']);
                 Route::get('/clients/account-options', [ClientController::class, 'accountOptions']);

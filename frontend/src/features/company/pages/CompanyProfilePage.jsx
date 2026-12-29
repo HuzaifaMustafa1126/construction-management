@@ -16,6 +16,9 @@ import {
   PageHeader,
   SectionCard,
 } from "../../../components/ui/AppUI";
+import { useDocumentAccess } from "../../settings/documents/branding";
+import CompanyLogo from "../components/CompanyLogo";
+
 const schema = z.object({
   name: z.string().min(1).max(255),
   email: z.union([z.string().email(), z.literal("")]).optional(),
@@ -31,6 +34,7 @@ const schema = z.object({
 });
 export default function CompanyProfilePage() {
   const { can } = useAuth();
+  const access = useDocumentAccess();
   const { company, isLoading, refreshCompany } = useCompany();
   const qc = useQueryClient();
   const [edit, setEdit] = useState(false),
@@ -78,6 +82,9 @@ export default function CompanyProfilePage() {
         }
       />
       {problem && <div className="error-banner">{problem}</div>}
+      {access && (
+        <CompanyLogo key={access.scope} access={access} companyName={company?.name} />
+      )}
       <SectionCard title="Company information">
         {edit ? (
           <form

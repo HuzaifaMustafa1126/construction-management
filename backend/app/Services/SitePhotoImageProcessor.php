@@ -70,7 +70,13 @@ class SitePhotoImageProcessor
         }
     }
 
-    private function source(string $path): array
+    /**
+     * Shared bounded decoder for server-resolved local files. Consumers may
+     * tighten the original photograph limits, never raise them.
+     *
+     * @return array{image: GdImage, mime: string}
+     */
+    public function source(string $path, int $maxBytes = self::MAX_BYTES, int $maxEdge = self::MAX_EDGE, int $maxPixels = self::MAX_PIXELS): array
     {
         $path = stream_is_local($path) ? realpath($path) : false;
         if ($path === false || ! is_file($path)) {
@@ -84,7 +90,7 @@ class SitePhotoImageProcessor
         if ($size === false) {
             throw new RuntimeException('source_unreadable');
         }
-        if ($size > self::MAX_BYTES) {
+        if ($size > min(self::MAX_BYTES, $maxBytes)) {
             throw new RuntimeException('source_size_exceeded');
         }
         $bytes = $this->withoutWarnings(fn () => file_get_contents($path, length: $size + 1));
@@ -109,10 +115,10 @@ class SitePhotoImageProcessor
         if ($header === false || $header[2] !== $format[0] || $header['mime'] !== $mime || min($header[0], $header[1]) < 1) {
             throw new RuntimeException('invalid_image');
         }
-        if (max($header[0], $header[1]) > self::MAX_EDGE) {
+        if (max($header[0], $header[1]) > min(self::MAX_EDGE, $maxEdge)) {
             throw new RuntimeException('dimension_limit_exceeded');
         }
-        if ($header[0] * $header[1] > self::MAX_PIXELS) {
+        if (min(self::MAX_PIXELS, $maxPixels) < $header[0] * $header[1]) {
             throw new RuntimeException('pixel_limit_exceeded');
         }
         if (! function_exists($format[1])) {

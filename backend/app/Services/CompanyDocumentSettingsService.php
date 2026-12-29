@@ -37,11 +37,35 @@ class CompanyDocumentSettingsService
         $type = 'daily_site_report';
         $definition = $this->registry->definition($type);
 
-        $presentation = Schema::hasTable('company_document_settings')
-            ? $this->read($type, $definition)
-            : $this->effective($type, $definition, null);
+        if (! Schema::hasTable('company_document_settings')) {
+            // Retain the pre-migration section sequence, using only server-owned defaults.
+            return $this->effective($type, $definition, null) + [
+                'section_layout' => DailySiteReportPdfData::DEFAULT_SECTION_LAYOUT,
+            ];
+        }
 
+        $presentation = $this->read($type, $definition);
+
+        return $this->project($presentation, $client);
+    }
+
+    public function preview(User $actor, array $input): array
+    {
+        $type = 'daily_site_report';
+        $presentation = $this->resolve($actor, $type);
+        $candidate = $this->registry->normalize($type, $input['template_id'], $input['schema_version'], $input['settings']);
+        if ($candidate !== $presentation['settings']) {
+            Gate::forUser($actor)->authorize('manage', CompanyDocumentSetting::class);
+        }
+        $presentation['settings'] = $candidate;
+
+        return $this->project($presentation, $input['audience'] === 'client');
+    }
+
+    private function project(array $presentation, bool $client): array
+    {
         if ($client) {
+            $definition = $this->registry->definition($presentation['document_type']);
             foreach (['header' => ['heading', 'subtitle'], 'footer' => ['text', 'show_company_contacts']] as $group => $fields) {
                 foreach ($fields as $field) {
                     $presentation['settings'][$group][$field] = $definition['defaults'][$group][$field];

@@ -40,6 +40,9 @@ const SettingsPage = lazy(
 const CompanyDashboard = lazy(
   () => import("../features/dashboard/pages/CompanyDashboard"),
 );
+const DocumentTemplatesPage = lazy(
+  () => import("../features/settings/pages/DocumentTemplatesPage"),
+);
 const CompanyProfilePage = lazy(
   () => import("../features/company/pages/CompanyProfilePage"),
 );
@@ -152,6 +155,7 @@ export default function AppRoutes() {
         <Route element={<ProtectedRoute permission="company.view" />}>
           <Route element={<WorkspaceLayout />}>
             <Route path="/company" element={<CompanyProfilePage />} />
+            <Route path="/settings/document-templates" element={<DocumentTemplatesPage />} />
           </Route>
         </Route>
         <Route element={<ProtectedRoute permission="users.view" />}>

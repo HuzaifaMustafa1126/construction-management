@@ -79,9 +79,21 @@ class DailySiteReportPdfImageResolver
         $bytes = 0;
         $pixels = 0;
         foreach ($snapshot as $entry) {
-            $photo = (new SitePhoto)->newFromBuilder($entry['photo']);
-            $preview = $entry['preview'] === null ? null : (new SitePhotoDerivative)->newFromBuilder($entry['preview']);
-            $image = $this->normalize($photo, $preview, $workspace);
+            if (isset($entry['sample'])) {
+                $file = DailySiteReportSample::path($entry['sample']);
+                abort_unless(is_file($file) && ! is_link($file) && hash_equals($entry['digest'], hash_file('sha256', $file)), 503);
+                $image = $this->prepareSource($file, 'image/jpeg', $workspace);
+                abort_unless($image, 503, 'Sample photograph unavailable.');
+                $descriptors[] = ['photo_id' => $entry['sample'], 'available' => true] + $entry['photo'] + $image;
+            } else {
+                $photo = (new SitePhoto)->newFromBuilder($entry['photo']);
+                $preview = $entry['preview'] === null ? null : (new SitePhotoDerivative)->newFromBuilder($entry['preview']);
+                $image = $this->normalize($photo, $preview, $workspace);
+                $descriptors[] = [
+                    'photo_id' => $photo->id, 'available' => $image !== null,
+                    'caption' => $photo->caption, 'photo_date' => $photo->photo_date?->format('Y-m-d'),
+                ] + ($image ?? []);
+            }
             if ($image !== null) {
                 $bytes += $image['size_bytes'];
                 $pixels += $image['width'] * $image['height'];
@@ -89,10 +101,6 @@ class DailySiteReportPdfImageResolver
                     || $bytes > config('daily_site_report_pdf.limits.normalized_bytes')
                     || $bytes > config('daily_site_report_pdf.limits.workspace_bytes'), 422, 'The report exceeds the PDF image budget.');
             }
-            $descriptors[] = [
-                'photo_id' => $photo->id, 'available' => $image !== null,
-                'caption' => $photo->caption, 'photo_date' => $photo->photo_date?->format('Y-m-d'),
-            ] + ($image ?? []);
         }
 
         return ['photos' => $descriptors, 'bytes' => $bytes, 'pixels' => $pixels];

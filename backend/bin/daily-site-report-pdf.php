@@ -52,12 +52,29 @@ try {
         'dompdf.options.temp_dir' => $workspace, 'dompdf.options.font_dir' => $workspace, 'dompdf.options.font_cache' => $workspace]);
     $start = hrtime(true);
     $images = app(DailySiteReportPdfImageResolver::class)->prepareSnapshot($input['images'], $workspace);
+    $logo = null;
+    $asset = $input['logo'] ?? null;
+    if ($asset && ($input['presentation']['settings']['header']['show_logo'] ?? false)) {
+        $png = base64_decode($asset['png'], true);
+        $pixels = $asset['width'] * $asset['height'];
+        if ($png && $limits['normalized_pixels'] >= $images['pixels'] + $pixels
+            && $limits['normalized_bytes'] >= $images['bytes'] + strlen($png)
+            && DailySiteReportPdfWorkspace::bytes($workspace) + strlen($png) <= $limits['workspace_bytes']) {
+            $file = $workspace.DIRECTORY_SEPARATOR.'branding.png';
+            DailySiteReportPdfWorkspace::writeNewFile($file, $png);
+            $scale = min(32 / $asset['width'], 16 / $asset['height']);
+            $logo = ['path' => $file, 'width' => $asset['width'] * $scale, 'height' => $asset['height'] * $scale];
+            $images['pixels'] += $pixels;
+            $images['bytes'] += strlen($png);
+        }
+        unset($asset, $png, $input['logo']);
+    }
     $imageMs = (hrtime(true) - $start) / 1e6;
     abort_if(DailySiteReportPdfWorkspace::bytes($workspace) > $limits['workspace_bytes'], 422);
     $start = hrtime(true);
-    $pdf = app('dompdf.wrapper')->loadView('pdf.daily-site-report', $input['data'] + ['photos' => $images['photos'], 'presentation' => $input['presentation'] ?? null]);
+    $pdf = app('dompdf.wrapper')->loadView('pdf.daily-site-report', $input['data'] + ['logo' => $logo, 'photos' => $images['photos'], 'presentation' => $input['presentation'] ?? null]);
     $pdf->render();
-    DailySiteReportPdfPageNumbers::apply($pdf->getDomPDF());
+    DailySiteReportPdfPageNumbers::apply($pdf->getDomPDF(), $input['presentation'] ?? null);
     $bytes = $pdf->output();
     abort_if(strlen($bytes) > $limits['pdf_bytes'] || DailySiteReportPdfWorkspace::bytes($workspace) + strlen($bytes) > $limits['workspace_bytes'], 422);
     $path = $workspace.DIRECTORY_SEPARATOR.'report.pdf';

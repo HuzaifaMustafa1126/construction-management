@@ -318,6 +318,7 @@ class DailySiteReportPdfImagesTest extends TestCase
         $this->photo('webp', 1000, 900, visible: false, caption: 'PRIVATE CAPTION');
         $this->renderSample('photo-client', $client, 4, 3);
         $this->renderSample('photo-internal', $this->admin, 5, 4);
+        $this->renderSample('photo-single-column', $this->admin, 5, 4, 1, false);
         $this->image(Storage::disk('local')->path($missing->storage_path), 'png', 1000, 900);
         for ($i = 6; $i <= 20; $i++) {
             $this->photo('jpg', 1000, 900, caption: 'APPENDIX '.$i.' '.($i === 10 ? str_repeat("Caption line\n", 12).'CAPTIONEND' : str_repeat('Detailed photograph caption ', 6)));
@@ -452,7 +453,7 @@ class DailySiteReportPdfImagesTest extends TestCase
         return array_map(fn ($table) => DB::table($table)->get()->toJson(), ['site_photos', 'site_photo_derivatives', 'daily_site_reports', 'projects', 'activity_log', 'jobs', 'project_inventories', 'inventory_transactions']);
     }
 
-    private function renderSample(string $name, User $actor, int $count, int $available): void
+    private function renderSample(string $name, User $actor, int $count, int $available, int $columns = 2, bool $captions = true): void
     {
         $data = $this->projection($actor);
         $originalHashes = $this->hashes();
@@ -472,10 +473,16 @@ class DailySiteReportPdfImagesTest extends TestCase
                 $peakWorkspace = max($peakWorkspace, array_sum(array_map(fn ($file) => $file->getSize(), File::allFiles($workspace->path))));
             };
             $start = hrtime(true);
-            $pdf = app('dompdf.wrapper')->loadView('pdf.daily-site-report', $data + ['photos' => $result['photos']]);
+            $settings = config('document_templates.daily_site_report.defaults');
+            $settings['photographs'] = ['columns' => $columns, 'show_captions' => $captions];
+            $pdf = app('dompdf.wrapper')->loadView('pdf.daily-site-report', $data + [
+                'photos' => $result['photos'], 'presentation' => ['settings' => $settings],
+            ]);
             $dompdf = $pdf->getDomPDF();
             $this->assertSame($available, $dompdf->getDom()->getElementsByTagName('img')->length);
             $this->assertSame(0, $dompdf->getDom()->getElementsByTagName('script')->length);
+            $markup = $dompdf->getDom()->saveHTML();
+            $photoText = $dompdf->getDom()->textContent;
             $dompdf->setCallbacks([['event' => 'end_page_render', 'f' => $measure]]);
             $pdf->render();
             DailySiteReportPdfPageNumbers::apply($dompdf);
@@ -486,7 +493,14 @@ class DailySiteReportPdfImagesTest extends TestCase
             $this->assertEqualsWithDelta(595.28, $dompdf->getCanvas()->get_width(), 0.02);
             $this->assertEqualsWithDelta(841.89, $dompdf->getCanvas()->get_height(), 0.02);
             $this->assertGreaterThanOrEqual($available, preg_match_all('/\/Subtype\s*\/Image\b/', $bytes));
-            $expectedText = ['Site Photographs', 'MISSING CAPTION', 'TRANSPARENT', 'LANDSCAPE'];
+            $expectedText = ['Site Photographs', 'Photograph 1'];
+            $this->assertSame((int) ceil($count / $columns), substr_count($markup, 'class="photo-grid"'));
+            foreach (['MISSING CAPTION', 'TRANSPARENT', 'LANDSCAPE'] as $caption) {
+                $this->assertSame($captions, str_contains($photoText, $caption));
+                if ($captions) {
+                    $expectedText[] = $caption;
+                }
+            }
             if ($available < $count) {
                 $expectedText[] = 'Photograph unavailable';
             }
@@ -497,7 +511,7 @@ class DailySiteReportPdfImagesTest extends TestCase
                 $this->assertStringContainsString(mb_convert_encoding($text, 'UTF-16BE', 'UTF-8'), $bytes);
             }
             if ($actor->hasRole('client')) {
-                $this->assertStringNotContainsString('PRIVATE CAPTION', $dompdf->getDom()->textContent);
+                $this->assertStringNotContainsString('PRIVATE CAPTION', $photoText);
                 $this->assertStringNotContainsString(mb_convert_encoding('PRIVATE CAPTION', 'UTF-16BE', 'UTF-8'), $bytes);
             }
             for ($page = 1; $page <= $pages; $page++) {

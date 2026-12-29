@@ -305,11 +305,70 @@ preserves the row. If the database lacks migration
 `2026_12_29_090000_create_company_document_settings_table.php`, settings
 management returns 503 and existing PDF downloads use the previous defaults.
 
-This phase renders section visibility and custom optional section ordering.
-The default section configuration keeps the prior PDF layout. Heading and
-footer customization, colors, report number and date formats, company
-information controls, typography and spacing presets, progress styling, photo
-columns and captions, and page numbering options are carried in the snapshot
-for S5.23.4. Current PDFs keep their existing styling. Client files use
+The premium A4 template renders optional sections in the configured order.
+The mandatory work summary follows conditions and progress in the default
+order and comes first among the content sections for a custom order.
+The renderer applies colors, heading, subtitle, footer, company information,
+contacts, date and number styles, spacing, header and section presets,
+progress style, photo columns, caption visibility and page numbering.
+Company identity remains visible as the branding fallback. Client files use
 server-owned heading and footer text and their existing restricted projection.
-Logo support and the PDF preview endpoint are deferred.
+The settings registry supports managed logos.
+### Daily Site Report sample PDF
+
+POST JSON to `/api/v1/company/document-settings/daily_site_report/preview` with
+only `template_id`, `schema_version`, complete `settings` and `audience`
+(`internal` or `client`). Active company administrators require company.view.
+Client roles are excluded. Changes from the effective saved configuration
+require company.update. The response is a private, non-cacheable PDF attachment
+from synthetic data with authorized branding. Client projection excludes
+internal content. No settings or revisions are written. Request a blob only
+on explicit action, label stale results and release object URLs. Handle 403,
+409, 422, 429 and 503, including missing schema or unverified runtime.
+
+## Company logo (S5.23.5)
+
+Use Settings > Company Profile > Company Logo as the single asset editor.
+Use authenticated requests to `/api/v1/company/logo`. All three methods derive
+the company from the current session. Omit company IDs, IDs, URLs and paths.
+The active company administrator must have `company.view` for access and
+`company.update` for changes. Any client role excludes the account.
+
+| Method | Input | Success |
+| --- | --- | --- |
+| GET | No body. Request a blob with the authenticated API client. | 200 inline PNG with private, no-store caching and nosniff. A missing, legacy, unreadable or corrupt logo returns 404. |
+| POST | Multipart form data with a single file named `logo`. Let the browser set the multipart boundary. | 200 JSON for either a first upload or replacement. |
+| DELETE | No body. | 200 JSON. Repeated removal is safe and leaves legacy values inert. |
+
+Example POST response:
+
+```json
+{"data":{"has_logo":true,"logo":{"id":"2b0312763cded39ae9ec440ac1b4a832","width":512,"height":128,"mime_type":"image/png"}}}
+```
+
+DELETE returns `{"data":{"has_logo":false,"logo":null}}`. The ID is opaque and
+can identify a new version in the local cache. Always use the authenticated
+GET operation for the current bytes. A company profile response retains its
+nullable legacy `logo` field. Managed references serialize as null. Never assign
+a legacy string to an image source or send a reference in a profile edit.
+
+Accept a static PNG, JPEG or WebP with at most 2,097,152 bytes, 2,048 pixels
+per side and 4,194,304 pixels total. The server validates the content, applies
+JPEG orientation when EXIF is available and re-encodes to a private PNG up to
+512 pixels on its longest edge. Handle 401 for authentication, 403 for
+eligibility, 422 for validation (including `errors.logo`), 413 for upstream
+body limits and 503 for unavailable storage or processing. Keep the previous
+image on a failed replacement. Re-fetch the current image after an ambiguous
+network error.
+
+Show a local preview for a selected file, release old object URLs on changes
+and unmount, disable duplicate actions while pending, confirm removal and
+invalidate the tenant-specific image cache after success. Clear the image on
+tenant change or sign-out. Display the company name when no usable logo exists.
+
+The PDF Templates editor should reuse this image and save the boolean
+`settings.header.show_logo` with the existing full, revision-checked settings
+PUT. The default is false. Upload and removal leave the template revision
+alone. When enabled, an assigned client can see the mark on an approved,
+published report they can already download. Direct asset access and settings
+remain restricted. Keep the existing 409 refresh handling on PDF downloads.
