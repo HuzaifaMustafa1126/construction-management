@@ -2,6 +2,8 @@
 
 Daily Site Reports and Site Photos are implementation complete. Authenticated browser acceptance and production deployment qualification remain pending. The accepted frontend integration and corrections are in `2937be8a01329d15ffb3983a29df4665df6ef260`. The tracked backend matches the accepted S5.9 checkpoint at `c47db7dffa09d266f593c390ca483cc5d6a0189a`.
 
+See [S5.23 document templates acceptance](S5_23_DOCUMENT_TEMPLATES_FINAL_ACCEPTANCE.md) for the later settings, branding, preview, local runtime and regression results. The figures below describe the earlier S5 checkpoint.
+
 ## Milestones
 
 | Milestone | Accepted implementation |
@@ -68,7 +70,7 @@ The tracked backend tree matched the acceptance baseline. This checkpoint reused
 
 ## Deployment gates and handover
 
-- Keep `DAILY_REPORT_PDF_ENABLED=false` and `DAILY_REPORT_PDF_RUNTIME_VERIFIED=false`. Complete the deferred S5.8.6 workspace integrity corrections and qualify renderer resource limits, abnormal termination and recovery, and deployment-wide concurrency. Verify Urdu and Arabic typography, recheck deployed dependency advisories, and provide a reliable frontend PDF availability signal before activation.
+- Keep `DAILY_REPORT_PDF_ENABLED=false` and `DAILY_REPORT_PDF_RUNTIME_VERIFIED=false`. Complete the deferred S5.8.6 workspace integrity corrections and qualify renderer resource limits, abnormal termination and recovery, and deployment-wide concurrency. Verify Urdu and Arabic typography, recheck deployed dependency advisories, and verify the existing PDF availability signal against the deployed worker before activation.
 - Retain the existing derivative configuration. Before activation, qualify GD and private storage access, queue and worker runtime, deadlines, restart supervision and recovery. Original-file cleanup remains limited when an enclosing transaction rolls back after upload.
 - This checkpoint performed no database writes, migrations or resets and made no changes to application configuration, production data, or private originals and derivatives. Historical testing used in-memory SQLite and the authorized `construction_management_s5_testing` schema with retained fixtures preserved.
 - Carry the browser checklist, open technical debt and deployment gates into the next authorized phase. Production activation requires separate qualification and approval.

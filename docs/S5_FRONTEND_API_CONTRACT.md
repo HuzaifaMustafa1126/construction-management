@@ -224,7 +224,7 @@ React source anchors are the [Daily Reports feature](../frontend/src/features/da
 2. Extend adapters, query keys and serializers, then integrate report aggregate forms and detail fields. Verify retained historical references, missing-versus-null fields and decimal handling.
 3. Integrate the report workflow controls and history, with gated and opt-in publication. Exercise internal reviewer, administrator and client views.
 4. Integrate the cross-project photo gallery, protected variants and rejected-photo correction and resubmission. Verify original fallback and stale-request cleanup.
-5. Connect the dormant PDF control and binary error handling with the same auth transport. Leave the runtime flags off until deferred deployment acceptance is complete.
+5. The directory and details use `pdf_download_available` and the authenticated binary adapter. Keep production PDF activation disabled until [deployment qualification](S5_23_DOCUMENT_TEMPLATES_FINAL_ACCEPTANCE.md) is complete.
 
 ## Company document settings
 
