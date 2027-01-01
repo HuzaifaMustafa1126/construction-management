@@ -36,7 +36,7 @@ try {
         throw new RuntimeException('Cannot create a temporary worker directory.');
     }
     [$app, $db, $server] = bootstrapMariaDb($dir);
-    echo "START $mode {$server->db} {$server->version} migrations=50", PHP_EOL;
+    echo "START $mode {$server->db} {$server->version} migrations=56", PHP_EOL;
     require __DIR__.'/Fixtures.php';
     require __DIR__.'/Scenarios/'.$groups[$mode];
     $expectedCases = ['workflow' => 36, 'activities' => 9, 'materials' => 13, 'workforce' => 8, 'aggregate' => 13, 'derivatives' => 24];

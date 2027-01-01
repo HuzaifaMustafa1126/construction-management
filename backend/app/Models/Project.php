@@ -75,6 +75,16 @@ class Project extends Model
         ])->withTimestamps();
     }
 
+    public function projectWorkers(): HasMany
+    {
+        return $this->hasMany(ProjectWorker::class);
+    }
+
+    public function workerAttendance(): HasMany
+    {
+        return $this->hasMany(WorkerAttendance::class);
+    }
+
     public function phases(): HasMany
     {
         return $this->hasMany(ProjectPhase::class)->orderBy('sequence')->orderBy('id');

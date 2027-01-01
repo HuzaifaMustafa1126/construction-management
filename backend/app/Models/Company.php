@@ -62,6 +62,26 @@ class Company extends Model
         ];
     }
 
+    public function workers(): HasMany
+    {
+        return $this->hasMany(Worker::class);
+    }
+
+    public function projectWorkers(): HasMany
+    {
+        return $this->hasMany(ProjectWorker::class);
+    }
+
+    public function workerAttendance(): HasMany
+    {
+        return $this->hasMany(WorkerAttendance::class);
+    }
+
+    public function workerAttendanceRevisions(): HasMany
+    {
+        return $this->hasMany(WorkerAttendanceRevision::class);
+    }
+
     public function users(): HasMany
     {
         return $this->hasMany(User::class);

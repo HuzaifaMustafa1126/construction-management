@@ -41,6 +41,9 @@ class User extends Authenticatable implements MustVerifyEmailContract
     ];
 
     protected $hidden = [
+        'markedAttendance',
+        'originalAttendanceRevisions',
+        'correctedAttendanceRevisions',
         'password',
         'remember_token',
         'company_id',
@@ -90,6 +93,21 @@ class User extends Authenticatable implements MustVerifyEmailContract
     public function uploadedSitePhotos(): HasMany
     {
         return $this->hasMany(SitePhoto::class, 'uploaded_by');
+    }
+
+    public function markedAttendance(): HasMany
+    {
+        return $this->hasMany(WorkerAttendance::class, 'marked_by');
+    }
+
+    public function originalAttendanceRevisions(): HasMany
+    {
+        return $this->hasMany(WorkerAttendanceRevision::class, 'original_marked_by');
+    }
+
+    public function correctedAttendanceRevisions(): HasMany
+    {
+        return $this->hasMany(WorkerAttendanceRevision::class, 'corrected_by');
     }
 
     public function sentStaffInvitations(): HasMany
