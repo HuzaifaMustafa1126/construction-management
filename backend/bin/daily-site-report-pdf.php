@@ -1,6 +1,7 @@
 <?php
 
 // Private CLI worker. All authority is established by the parent; no database reads.
+use App\Services\DailySiteReportPdfIcons;
 use App\Services\DailySiteReportPdfImageResolver;
 use App\Services\DailySiteReportPdfPageNumbers;
 use App\Services\DailySiteReportPdfWorkspace;
@@ -73,6 +74,7 @@ try {
     abort_if(DailySiteReportPdfWorkspace::bytes($workspace) > $limits['workspace_bytes'], 422);
     $start = hrtime(true);
     $pdf = app('dompdf.wrapper')->loadView('pdf.daily-site-report', $input['data'] + ['logo' => $logo, 'photos' => $images['photos'], 'presentation' => $input['presentation'] ?? null]);
+    DailySiteReportPdfIcons::register($pdf->getDomPDF());
     $pdf->render();
     DailySiteReportPdfPageNumbers::apply($pdf->getDomPDF(), $input['presentation'] ?? null);
     $bytes = $pdf->output();

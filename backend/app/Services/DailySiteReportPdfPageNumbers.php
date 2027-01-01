@@ -18,10 +18,10 @@ class DailySiteReportPdfPageNumbers
         $document->getCanvas()->page_script(function (int $page, int $total, Canvas $canvas, FontMetrics $metrics): void {
             $font = $metrics->getFont('DejaVu Sans', 'normal');
             $label = "Page {$page} of {$total}";
-            $size = 8;
-            $rightMargin = 15 * 72 / 25.4;
+            $size = 7;
+            $rightMargin = 8 * 72 / 25.4;
             $x = $canvas->get_width() - $rightMargin - $metrics->getTextWidth($label, $font, $size);
-            $canvas->text($x, $canvas->get_height() - 40, $label, $font, $size, [0.27, 0.34, 0.38]);
+            $canvas->text($x, $canvas->get_height() - 34, $label, $font, $size, [0.27, 0.34, 0.38]);
         });
     }
 }

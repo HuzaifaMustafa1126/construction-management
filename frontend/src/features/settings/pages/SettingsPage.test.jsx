@@ -192,7 +192,9 @@ describe("company document templates", () => {
   afterEach(() => vi.resetAllMocks());
 
   it("cancels requests and keeps the draft on temporary failure", async () => {
-    api.post.mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce({ status: 503 });
+    api.post
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockRejectedValueOnce({ status: 503 });
     const view = editor();
     const heading = await screen.findByLabelText(/Report heading/);
     fireEvent.change(heading, { target: { value: "Keep local" } });
@@ -201,9 +203,13 @@ describe("company document templates", () => {
     fireEvent.click(byButton("Cancel"));
     expect(signal.aborted).toBe(true);
     fireEvent.click(byButton("Generate PDF preview"));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /unavailable/,
+    );
     expect(heading.value).toBe("Keep local");
-    expect(within(screen.getByRole("complementary")).getByText("Design preview")).toBeTruthy();
+    expect(
+      within(screen.getByRole("complementary")).getByText("Design preview"),
+    ).toBeTruthy();
     view.unmount();
   });
 

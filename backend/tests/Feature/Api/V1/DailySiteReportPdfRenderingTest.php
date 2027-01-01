@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Api\V1;
 
+use App\Services\DailySiteReportPdfIcons;
 use App\Services\DailySiteReportPdfPageNumbers;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\File;
@@ -303,6 +304,7 @@ class DailySiteReportPdfRenderingTest extends TestCase
             $text = $dom->textContent;
             $this->assertSame(0, $dom->getElementsByTagName('script')->length);
             $this->assertSame(0, $dom->getElementsByTagName('img')->length);
+            DailySiteReportPdfIcons::register($pdf->getDomPDF());
             $pdf->render();
             DailySiteReportPdfPageNumbers::apply($dompdf, $data['presentation'] ?? null);
             $bytes = $pdf->output(['compress' => 0]);
